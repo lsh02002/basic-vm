@@ -1,0 +1,85 @@
+#[derive(Debug, Clone, PartialEq)]
+pub enum Token {
+    Number(f64), Ident(String), StringLit(String),
+    Let, Print, If, Then, Goto, End,
+    Plus, Minus, Star, Slash, Eq, Ne, Lt, Le, Gt, Ge,
+    LParen, RParen, Eof, Comma, Semicolon, Tab, Spc,
+    For, To, Step, Next, Input, While, Wend,
+    List, Stop    
+}
+
+pub fn scan(source: &str) -> Result<Vec<Token>, String> {
+    use Token::*;
+    let mut tokens = Vec::new();
+    let s = source.as_bytes();
+    let mut i = 0;
+    while i < s.len() {
+        let start = i;
+        let c = s[i];
+        i += 1;
+        let token = match c {
+            b' ' | b'\t' | b'\r' => continue,
+            b'\'' => break,
+            b'+' => Plus, b'-' => Minus, b'*' => Star, b'/' => Slash,
+            b'(' => LParen, b')' => RParen, b'=' => Eq,
+            b'<' => match s.get(i) {
+                Some(b'=') => { i += 1; Le }
+                Some(b'>') => { i += 1; Ne }
+                _ => Lt,
+            },
+            b'>' => if s.get(i) == Some(&b'=') { i += 1; Ge } else { Gt },
+            b',' => Comma,
+            b';' => Semicolon,
+            b'0'..=b'9' | b'.' => {
+                while i < s.len() && s[i].is_ascii_digit() { i += 1; }
+                if c != b'.' && s.get(i) == Some(&b'.') {
+                    i += 1;
+                    while i < s.len() && s[i].is_ascii_digit() { i += 1; }
+                }
+                let value = source[start..i].parse::<f64>()
+                    .map_err(|_| format!("invalid number at column {}", start + 1))?;
+                if !value.is_finite() { return Err("number out of range".into()); }
+                Number(value)
+            }
+            b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
+                while i < s.len() && (s[i].is_ascii_alphanumeric() || s[i] == b'_') { i += 1; }
+                if s.get(i) == Some(&b'$') {
+                    i += 1;
+                }
+                let word = source[start..i].to_ascii_uppercase();
+                match word.as_str() {
+                    "REM" => break,
+                    "LET" => Let, "PRINT" => Print, "IF" => If, "THEN" => Then,
+                    "FOR" => For, "TO" => To, "STEP" => Step, "NEXT" => Next, "INPUT" => Input,
+                    "WHILE" => While, "WEND" => Wend,
+                    "LIST" => List,
+                    "STOP" => Stop,
+                    "TAB" => Tab,
+                    "SPC" => Spc,
+                    "GOTO" => Goto, "END" => End, _ => Ident(word),                    
+                }
+            }
+            b'"' => {
+                let begin = i;
+
+                while i < s.len() && s[i] != b'"' {
+                    i += 1;
+                }
+
+                if i == s.len() {
+                    return Err("unterminated string".into());
+                }
+
+                let value = source[begin..i].to_string();
+
+                i += 1; // 닫는 큰따옴표 소비
+
+                StringLit(value)
+            }
+            _ => return Err(format!("unexpected character at column {}", start + 1)),
+        };
+        tokens.push(token);
+    }
+    tokens.push(Eof);
+    Ok(tokens)
+}

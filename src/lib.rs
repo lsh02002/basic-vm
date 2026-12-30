@@ -1,0 +1,11 @@
+pub mod chunk;
+pub mod value;
+pub mod scanner;
+pub mod compiler;
+pub mod editor;
+pub mod vm;
+
+pub fn interpret(source: &str, out: &mut impl std::io::Write) -> Result<(), String> {
+    let chunk = compiler::compile(source)?;
+    vm::Vm::new(&chunk).run(out)
+}

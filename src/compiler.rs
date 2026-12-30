@@ -1,0 +1,505 @@
+use std::collections::{BTreeMap, HashMap};
+use crate::{chunk::{Chunk, Op}, scanner::{scan, Token}};
+
+pub fn compile(source: &str) -> Result<Chunk, String> {
+    // Classic BASIC runs in numeric line order, not physical file order.
+    let mut program = BTreeMap::new();
+    
+    for (physical, raw) in source.lines().enumerate() {
+        let raw = raw.trim();
+        if raw.is_empty() { continue; }
+        let digits = raw.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 {
+            return Err(format!("source line {}: expected BASIC line number", physical + 1));
+        }
+        if raw.as_bytes().get(digits).is_some_and(|b| !b.is_ascii_whitespace()) {
+            return Err(format!("source line {}: expected space after line number", physical + 1));
+        }
+        let label = raw[..digits].parse::<u32>()
+            .map_err(|_| format!("source line {}: invalid BASIC line number", physical + 1))?;
+        if program.insert(label, raw[digits..].trim()).is_some() {
+            return Err(format!("duplicate BASIC line {label}"));
+        }
+    }
+
+    let mut compiler = Compiler::default();
+
+    compiler.chunk.source_lines = program.iter()
+    .map(|(&line, &stmt)| {
+        (line, stmt.to_string())
+    })
+    .collect();
+
+    for (line, stmt) in program {
+        compiler.line = line;
+        let address = compiler.address()?;
+        compiler.labels.insert(line, address);
+        compiler.tokens = scan(stmt).map_err(|e| format!("line {line}: {e}"))?;
+        compiler.pos = 0;
+        compiler.statement().map_err(|e| format!("line {line}: {e}"))?;
+    }
+
+    if !compiler.for_loops.is_empty() {
+        return Err("FOR without NEXT".into());
+    }
+
+    if let Some(info) = compiler.while_loops.last() {
+        return Err(format!(
+            "line {}: WHILE without WEND",
+            info.line
+        ));
+    }
+
+    // Empty programs, comment-only tail lines, and fallthrough stop here.
+    compiler.emit(Op::Halt);
+    for fix in &compiler.fixups {
+        let address = *compiler.labels.get(&fix.target)
+            .ok_or_else(|| format!("line {}: undefined target {}", fix.line, fix.target))?;
+        compiler.chunk.patch(fix.operand, address);
+    }
+    Ok(compiler.chunk)
+}
+
+struct Fixup {
+    operand: usize,
+    target: u32,
+    line: u32,
+}
+
+struct ForLoop {
+    variable: String,
+    var_slot: u32,
+    step_slot: u32,
+    start: u32,
+    exit_patch: usize,
+}
+
+struct WhileLoop {
+    start: u32,
+    exit_patch: usize,
+    line: u32,
+}
+
+#[derive(Default)]
+struct Compiler {
+    chunk: Chunk,
+    globals: HashMap<String, u32>,
+    labels: HashMap<u32, u32>,
+    fixups: Vec<Fixup>,
+    tokens: Vec<Token>,
+    pos: usize,
+    line: u32,
+    for_loops: Vec<ForLoop>,
+    while_loops: Vec<WhileLoop>,
+}
+
+impl Compiler {
+    fn address(&self) -> Result<u32, String> {
+        u32::try_from(self.chunk.code.len()).map_err(|_| "program too large".into())
+    }
+    fn emit(&mut self, op: Op) { self.chunk.emit(op, self.line); }
+    fn emit_arg(&mut self, op: Op, arg: u32) -> usize {
+        self.chunk.emit_arg(op, arg, self.line)
+    }
+    fn peek(&self) -> &Token { &self.tokens[self.pos] }
+    fn advance(&mut self) -> Token {
+        let token = self.peek().clone();
+        if token != Token::Eof { self.pos += 1; }
+        token
+    }
+    fn expect(&mut self, wanted: Token) -> Result<(), String> {
+        let got = self.advance();
+        if got == wanted { Ok(()) } else { Err(format!("expected {wanted:?}, got {got:?}")) }
+    }
+    fn global(&mut self, name: String) -> Result<u32, String> {
+        if let Some(index) = self.globals.get(&name) { return Ok(*index); }
+        let index = u32::try_from(self.chunk.globals.len()).map_err(|_| "too many globals")?;
+        self.chunk.globals.push(name.clone());
+        self.globals.insert(name, index);
+        Ok(index)
+    }
+    fn target(&mut self) -> Result<u32, String> {
+        match self.advance() {
+            Token::Number(n) if n.fract() == 0.0 && n >= 0.0 && n <= u32::MAX as f64 => Ok(n as u32),
+            other => Err(format!("expected integer line number, got {other:?}")),
+        }
+    }
+    fn jump_to_line(&mut self, target: u32) {
+        let operand = self.emit_arg(Op::Jump, 0);
+        self.fixups.push(Fixup { operand, target, line: self.line });
+    }
+    fn assignment(&mut self, name: String) -> Result<(), String> {
+        self.expect(Token::Eq)?;
+        self.expression(1)?;
+        let slot = self.global(name)?;
+        self.emit_arg(Op::SetGlobal, slot);
+        Ok(())
+    }
+
+    fn for_statement(&mut self) -> Result<(), String> {
+        let name = match self.advance() {
+            Token::Ident(name) => name,
+            _ => return Err("expected loop variable".into()),
+        };
+
+        if name.ends_with('$') {
+            return Err("FOR requires a numeric variable".into());
+        }
+
+        let var = self.global(name.clone())?;
+
+        // FOR I = expr
+        self.expect(Token::Eq)?;
+        self.expression(1)?;
+        self.emit_arg(Op::SetGlobal, var);
+
+        // TO expr
+        self.expect(Token::To)?;
+        self.expression(1)?;
+
+        let limit = self.global(
+            format!("@limit{}", self.chunk.code.len())
+        )?;
+
+        self.emit_arg(Op::SetGlobal, limit);
+
+        // STEP expr (기본값 1)
+        if self.peek() == &Token::Step {
+            self.advance();
+            self.expression(1)?;
+        } else {
+            let constant = self.chunk.constant(1.0)?;
+            self.emit_arg(Op::Constant, constant);
+        }
+
+        let step = self.global(
+            format!("@step{}", self.chunk.code.len())
+        )?;
+
+        self.emit_arg(Op::SetGlobal, step);
+
+        // 루프 조건 검사 위치
+        let start = self.address()?;
+
+        self.emit_arg(Op::GetGlobal, var);
+        self.emit_arg(Op::GetGlobal, limit);
+        self.emit_arg(Op::GetGlobal, step);
+
+        self.emit(Op::ForCheck);
+
+        // 종료 주소는 NEXT에서 패치
+        let exit_patch = self.emit_arg(Op::JumpIfFalse, 0);
+
+        self.for_loops.push(ForLoop {
+            variable: name,
+            var_slot: var,
+            step_slot: step,
+            start,
+            exit_patch,
+        });
+
+        Ok(())
+    }
+
+    fn next_statement(&mut self) -> Result<(), String> {
+        let info = self.for_loops.pop()
+            .ok_or("NEXT without FOR")?;
+
+        if self.while_loops.last()
+            .is_some_and(|w| w.start > info.start)
+        {
+            return Err("expected WEND before NEXT".into());
+        }
+
+        // NEXT I 또는 NEXT 모두 허용
+        if let Token::Ident(name) = self.peek().clone() {
+            self.advance();
+
+            if name != info.variable {
+                return Err(format!(
+                    "expected NEXT {}, got NEXT {}",
+                    info.variable, name
+                ));
+            }
+        }
+
+        // I = I + STEP
+        self.emit_arg(Op::GetGlobal, info.var_slot);
+        self.emit_arg(Op::GetGlobal, info.step_slot);
+        self.emit(Op::Add);
+        self.emit_arg(Op::SetGlobal, info.var_slot);
+
+        // 조건 검사 위치로 돌아감
+        self.emit_arg(Op::Jump, info.start);
+
+        // FOR의 종료 점프 주소 패치
+        let exit = self.address()?;
+        self.chunk.patch(info.exit_patch, exit);
+
+        Ok(())
+    }
+
+    fn while_statement(&mut self) -> Result<(), String> {
+        // 조건식의 시작 주소
+        let start = self.address()?;
+
+        // WHILE 조건식 컴파일
+        self.expression(1)?;
+
+        // 조건이 거짓이면 WEND 다음으로 점프
+        let exit_patch = self.emit_arg(
+            Op::JumpIfFalse, 0
+        );
+
+        self.while_loops.push(WhileLoop {
+            start,
+            exit_patch,
+            line: self.line,
+        });
+
+        Ok(())
+    }
+
+    fn wend_statement(&mut self) -> Result<(), String> {
+        let info = self.while_loops.pop()
+            .ok_or("WEND without WHILE")?;
+
+        // 닫히지 않은 내부 FOR 검사
+        if self.while_loops.last()
+            .is_some_and(|f| f.start > info.start)
+        {
+            return Err("expected NEXT before WEND".into());
+        }
+
+        // WHILE 조건식으로 돌아가기
+        self.emit_arg(Op::Jump, info.start);
+
+        // 종료 주소 패치
+        let exit = self.address()?;
+        self.chunk.patch(info.exit_patch, exit);
+
+        Ok(())
+    }
+
+    fn list_statement(&mut self) -> Result<(), String> {
+        let (start, end) = match self.peek() {
+            // LIST
+            Token::Eof => (0, u32::MAX),
+
+            // LIST -100
+            Token::Minus => {
+                self.advance();
+
+                let end = self.target()?;
+                (0, end)
+            }
+
+            // LIST 100 또는 LIST 100-200
+            Token::Number(_) => {
+                let start = self.target()?;
+
+                if self.peek() == &Token::Minus {
+                    self.advance();
+
+                    if self.peek() == &Token::Eof {
+                        // LIST 100-
+                        (start, u32::MAX)
+                    } else {
+                        // LIST 100-200
+                        let end = self.target()?;
+                        (start, end)
+                    }
+                } else {
+                    // LIST 100
+                    (start, start)
+                }
+            }
+
+            _ => return Err("invalid LIST range".into()),
+        };
+
+        if start > end {
+            return Err("invalid LIST range".into());
+        }
+
+        let first = self.chunk.constant(start as f64)?;
+        let last = self.chunk.constant(end as f64)?;
+
+        self.emit_arg(Op::Constant, first);
+        self.emit_arg(Op::Constant, last);
+
+        self.emit(Op::List);
+
+        Ok(())
+    }
+
+    fn print_statement(&mut self) -> Result<(), String> {
+        use Token::*;
+
+        // 단독 PRINT는 빈 줄 출력
+        if self.peek() == &Eof {
+            self.emit(Op::PrintNewline);
+            return Ok(());
+        }
+
+        loop {
+            let formatting = match self.peek() {
+                Tab | Spc => {
+                    let token = self.advance();
+
+                    self.expect(LParen)?;
+                    self.expression(1)?;
+                    self.expect(RParen)?;
+
+                    let op = if token == Tab {
+                        Op::PrintTab
+                    } else {
+                        Op::PrintSpc
+                    };
+
+                    self.emit(op);
+                    true
+                }
+
+                _ => {
+                    self.expression(1)?;
+                    self.emit(Op::PrintSemi);
+                    false
+                }
+            };
+
+            match self.peek() {
+                Comma => {
+                    self.advance();
+                    self.emit(Op::PrintZone);
+
+                    if self.peek() == &Eof {
+                        return Ok(());
+                    }
+                }
+
+                Semicolon => {
+                    self.advance();
+
+                    if self.peek() == &Eof {
+                        return Ok(());
+                    }
+                }
+
+                Eof => {
+                    if !formatting {
+                        self.emit(Op::PrintNewline);
+                    }
+
+                    return Ok(());
+                }
+
+                // PRINT "A" TAB(10) "B" 허용
+                Tab | Spc => {}
+
+                // TAB/SPC 뒤의 세미콜론 생략 허용
+                _ if formatting => {}
+
+                _ => return Err(
+                    "expected PRINT separator".into()
+                ),
+            }
+        }
+    }
+
+    fn statement(&mut self) -> Result<(), String> {
+        use Token::*;
+        match self.advance() {
+            Eof => return Ok(()),
+            Let => match self.advance() {
+                Ident(name) => self.assignment(name)?,
+                other => return Err(format!("expected variable after LET, got {other:?}")),
+            },
+            Ident(name) => self.assignment(name)?,
+            Print => self.print_statement()?,
+            Goto => { let target = self.target()?; self.jump_to_line(target); }
+            If => {
+                self.expression(1)?;
+                self.expect(Then)?;
+                let target = self.target()?;
+                // Consumes condition. False skips the unconditional jump.
+                let skip = self.emit_arg(Op::JumpIfFalse, 0);
+                self.jump_to_line(target);
+                let next = self.address()?;
+                self.chunk.patch(skip, next);
+            }
+            For => self.for_statement()?,
+            Next => self.next_statement()?,
+            While => self.while_statement()?,
+            Wend  => self.wend_statement()?,
+            Input => {
+                let name = match self.advance() {
+                    Ident(name) => name,
+                    _ => return Err(
+                        "expected variable after INPUT".into()
+                    ),
+                };
+
+                let is_string = name.ends_with('$');
+                let slot = self.global(name)?;
+
+                if is_string {
+                    self.emit(Op::InputString);
+                } else {
+                    self.emit(Op::Input);
+                }
+
+                self.emit_arg(Op::SetGlobal, slot);
+            }
+            List => self.list_statement()?,
+            Stop => self.emit(Op::Stop),
+            End => self.emit(Op::Halt),            
+            other => return Err(format!("expected statement, got {other:?}")),
+        }
+        self.expect(Eof)
+    }
+
+    // Pratt / precedence climbing: prefix first, then infix while binding
+    // power permits. Every expression leaves exactly one value on the stack.
+    fn expression(&mut self, min_prec: u8) -> Result<(), String> {
+        use Token::*;
+        match self.advance() {
+            Number(n) => {
+                let index = self.chunk.constant(n)?;
+                self.emit_arg(Op::Constant, index);
+            }
+            Ident(name) => {
+                let index = self.global(name)?;
+                self.emit_arg(Op::GetGlobal, index);
+            }
+            StringLit(value) => {
+                let index = self.chunk.string_constant(value)?;
+                self.emit_arg(Op::StringConstant, index);
+            }
+            Minus => { self.expression(4)?; self.emit(Op::Neg); }
+            Plus => self.expression(4)?,
+            LParen => { self.expression(1)?; self.expect(RParen)?; }
+            other => return Err(format!("expected expression, got {other:?}")),
+        }
+        while let Some((prec, op)) = infix(self.peek()) {
+            if prec < min_prec { break; }
+            self.advance();
+            // +1 makes operators at the same precedence left-associative.
+            self.expression(prec + 1)?;
+            self.emit(op);
+        }
+        Ok(())
+    }
+}
+
+fn infix(token: &Token) -> Option<(u8, Op)> {
+    use Token::*;
+    Some(match token {
+        Eq => (1, Op::Eq), Ne => (1, Op::Ne),
+        Lt => (1, Op::Lt), Le => (1, Op::Le),
+        Gt => (1, Op::Gt), Ge => (1, Op::Ge),
+        Plus => (2, Op::Add), Minus => (2, Op::Sub),
+        Star => (3, Op::Mul), Slash => (3, Op::Div),
+        _ => return None,
+    })
+}

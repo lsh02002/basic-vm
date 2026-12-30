@@ -1,0 +1,425 @@
+use std::io::{self, BufRead, Write};
+use crate::chunk::{Chunk, Op};
+use crate::value::Value;
+
+pub struct Vm {
+    chunk: Chunk,
+    ip: usize,
+    stack: Vec<Value>,
+    globals: Vec<Value>,
+    print_col: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VmStatus {
+    Running,
+    Stopped,
+    Halted,
+}
+
+impl Vm {
+    pub fn new(chunk: &Chunk) -> Self {
+        Self {
+            chunk: chunk.clone(),
+            ip: 0,
+            stack: Vec::new(),
+            globals: chunk.globals.iter()
+                .map(|name| {
+                    if name.ends_with('$') {
+                        Value::Text(String::new())
+                    } else {
+                        Value::Number(0.0)
+                    }
+                })
+                .collect(),
+            print_col: 0,
+        }
+    }
+
+    fn pop(&mut self) -> Result<Value, String> {
+        self.stack.pop()
+            .ok_or_else(|| "stack underflow".into())
+    }
+
+    fn pop_number(&mut self) -> Result<f64, String> {
+        match self.pop()? {
+            Value::Number(n) => Ok(n),
+            _ => Err("expected number".into()),
+        }
+    }
+
+    fn arg(&mut self) -> Result<usize, String> {
+        let result = self.chunk.read_arg(self.ip)? as usize;
+        self.ip += 4;
+        Ok(result)
+    }
+
+    fn jump(&mut self, target: usize) -> Result<(), String> {
+        if target >= self.chunk.code.len() { return Err("jump out of bounds".into()); }
+        self.ip = target;
+        Ok(())
+    }
+
+    pub fn run(
+    &mut self,
+    out: &mut impl Write,
+    ) -> Result<(), String> {
+        let stdin = io::stdin();
+
+        self.run_with_input(&mut stdin.lock(), out)
+    }
+
+    pub fn run_with_input(
+        &mut self,
+        input: &mut impl BufRead,
+        out: &mut impl Write,
+    ) -> Result<(), String> {
+        self.run_until_stop(input, out)?;
+        Ok(())
+    }
+
+    pub fn run_until_stop(
+        &mut self,
+        input: &mut impl BufRead,
+        out: &mut impl Write,
+    ) -> Result<VmStatus, String> {
+        loop {
+            let offset = self.ip;
+
+            let status = self.step(input, out)
+                .map_err(|e| {
+                    let line = self.chunk.lines
+                        .get(offset)
+                        .copied()
+                        .unwrap_or(0);
+
+                    format!("line {line} (byte {offset}): {e}")
+                })?;
+
+            match status {
+                VmStatus::Running => {}
+
+                VmStatus::Stopped => {
+                    let line = self.chunk.lines
+                        .get(offset)
+                        .copied()
+                        .unwrap_or(0);
+
+                    writeln!(out, "Break in {line}")
+                        .map_err(|e| e.to_string())?;
+
+                    self.print_col = 0;
+
+                    return Ok(VmStatus::Stopped);
+                }
+
+                VmStatus::Halted => {
+                    return Ok(VmStatus::Halted);
+                }
+            }
+        }
+    }
+
+    fn step(&mut self, input: &mut impl BufRead, out: &mut impl Write) -> Result<VmStatus, String> {
+        use Op::*;
+        let byte = *self.chunk.code.get(self.ip).ok_or("instruction pointer out of bounds")?;
+        self.ip += 1;
+        match Op::decode(byte)? {
+            Constant => {
+                let index = self.arg()?;
+
+                let value = *self.chunk.constants
+                    .get(index)
+                    .ok_or("invalid constant index")?;
+
+                self.stack.push(Value::Number(value));
+            }
+
+            StringConstant => {
+                let index = self.arg()?;
+
+                let value = self.chunk.strings
+                    .get(index)
+                    .ok_or("invalid string index")?
+                    .clone();
+
+                self.stack.push(Value::Text(value));
+            }
+
+            GetGlobal => {
+                let index = self.arg()?;
+
+                let value = self.globals
+                    .get(index)
+                    .ok_or("invalid global index")?
+                    .clone();
+
+                self.stack.push(value);
+            }
+
+            SetGlobal => {
+                let index = self.arg()?;
+                let value = self.pop()?;
+
+                let name = self.chunk.globals
+                    .get(index)
+                    .ok_or("invalid global index")?;
+
+                let expects_string = name.ends_with('$');
+                let is_string = matches!(&value, Value::Text(_));
+
+                if expects_string != is_string {
+                    return Err(format!(
+                        "type mismatch: {name}"
+                    ));
+                }
+
+                *self.globals
+                    .get_mut(index)
+                    .ok_or("invalid global index")? = value;
+            }
+            Neg => { let value = self.pop_number()?; self.stack.push(Value::Number(-value)); }
+            Print => {
+                let value = self.pop()?.to_string();
+
+                self.write_text(out, &value)?;
+                self.write_text(out, "\n")?;
+            }
+
+            PrintComma => {
+                let value = self.pop()?.to_string();
+
+                self.write_text(out, &value)?;
+                self.write_text(out, "\t")?;
+            }
+
+            PrintSemi => {
+                let value = self.pop()?.to_string();
+
+                self.write_text(out, &value)?;
+            }
+            PrintTab => {
+                let n = self.pop_number()?;
+
+                if !n.is_finite()
+                    || n.fract() != 0.0
+                    || !(1.0..=255.0).contains(&n)
+                {
+                    return Err("invalid TAB position".into());
+                }
+
+                let target = n as usize - 1;
+
+                // 목표 위치를 이미 지나쳤으면 다음 줄 이동
+                if self.print_col > target {
+                    self.write_text(out, "\n")?;
+                }
+
+                let spaces = target - self.print_col;
+
+                self.write_text(out, &" ".repeat(spaces))?;
+            }
+
+            PrintSpc => {
+                let n = self.pop_number()?;
+
+                if !n.is_finite()
+                    || n.fract() != 0.0
+                    || !(0.0..=255.0).contains(&n)
+                {
+                    return Err("invalid SPC count".into());
+                }
+
+                self.write_text(out, &" ".repeat(n as usize))?;
+            }
+
+            PrintNewline => {
+                self.write_text(out, "\n")?;
+            }
+
+            PrintZone => {
+                self.write_text(out, "\t")?;
+            }
+            List => {
+                let end = self.pop_number()? as u32;
+                let start = self.pop_number()? as u32;
+
+                for (line, source) in &self.chunk.source_lines {
+                    if *line >= start && *line <= end {
+                        writeln!(out, "{} {}", line, source)
+                            .map_err(|e| e.to_string())?;
+
+                        self.print_col = 0;
+                    }
+                }
+            }
+            Jump => { let target = self.arg()?; self.jump(target)?; }
+            JumpIfFalse => {
+                let target = self.arg()?;
+                if self.pop_number()? == 0.0 { self.jump(target)?; }
+            }
+            ForCheck => {
+                let step = self.pop_number()?;
+                let limit = self.pop_number()?;
+                let current = self.pop_number()?;
+
+                let condition = if step > 0.0 {
+                    current <= limit
+                } else if step < 0.0 {
+                    current >= limit
+                } else {
+                    return Err("FOR STEP must not be zero".into());
+                };
+
+                self.stack.push(Value::Number(bool_num(condition)));
+            }
+            Input => {
+                write!(out, "? ")
+                    .map_err(|e| e.to_string())?;
+
+                out.flush()
+                    .map_err(|e| e.to_string())?;
+
+                let mut buffer = String::new();
+
+                let count = input.read_line(&mut buffer)
+                    .map_err(|e| e.to_string())?;
+
+                if count == 0 {
+                    return Err("unexpected end of input".into());
+                }
+
+                let value = buffer.trim()
+                    .parse::<f64>()
+                    .map_err(|_| "expected numeric input")?;
+
+                if !value.is_finite() {
+                    return Err("input must be a finite number".into());
+                }
+
+                self.stack.push(Value::Number(value));
+                self.print_col = 0;
+            }
+            InputString => {
+                write!(out, "? ")
+                    .map_err(|e| e.to_string())?;
+
+                out.flush()
+                    .map_err(|e| e.to_string())?;
+
+                let mut buffer = String::new();
+
+                let count = input.read_line(&mut buffer)
+                    .map_err(|e| e.to_string())?;
+
+                if count == 0 {
+                    return Err("unexpected end of input".into());
+                }
+
+                let value = buffer
+                    .trim_end_matches(&['\r', '\n'][..])
+                    .to_string();
+
+                self.stack.push(Value::Text(value));
+                self.print_col = 0;
+            }
+            PrintString => {
+                let index = self.arg()?;
+
+                let value = self.chunk.strings
+                    .get(index)
+                    .ok_or("invalid string index")?
+                    .clone();
+
+                self.write_text(out, &value)?;
+                self.write_text(out, "\n")?;
+            }
+            Stop => return Ok(VmStatus::Stopped),
+            Halt => return Ok(VmStatus::Halted),
+            op @ (Add | Sub | Mul | Div |
+        Eq | Ne | Lt | Le | Gt | Ge) => {
+        let rhs = self.pop()?;
+        let lhs = self.pop()?;
+
+        let result = match (lhs, rhs) {
+        // 숫자 연산
+        (Value::Number(a), Value::Number(b)) => {
+            Value::Number(match op {
+                Add => a + b,
+                Sub => a - b,
+                Mul => a * b,
+
+                Div => {
+                    if b == 0.0 {
+                        return Err("division by zero".into());
+                    }
+                    a / b
+                }
+
+                Eq => bool_num(a == b),
+                Ne => bool_num(a != b),
+                Lt => bool_num(a < b),
+                Le => bool_num(a <= b),
+                Gt => bool_num(a > b),
+                Ge => bool_num(a >= b),
+
+                _ => unreachable!(),
+            })
+        }
+
+        // 문자열 연산
+        (Value::Text(mut a), Value::Text(b)) => {
+            match op {
+                            Add => {
+                                a.push_str(&b);
+                                Value::Text(a)
+                            }
+
+                            Eq => Value::Number(bool_num(a == b)),
+                            Ne => Value::Number(bool_num(a != b)),
+
+                            _ => return Err(
+                                "invalid string operation".into()
+                            ),
+                        }
+                    }
+
+                    // 서로 다른 타입
+                    _ => return Err("type mismatch".into()),
+                };
+
+                self.stack.push(result);
+            }
+        }
+        Ok(VmStatus::Running)
+    }
+
+    fn write_text(
+        &mut self,
+        out: &mut impl Write,
+        text: &str,
+    ) -> Result<(), String> {
+        write!(out, "{text}")
+            .map_err(|e| e.to_string())?;
+
+        for c in text.chars() {
+            match c {
+                '\n' | '\r' => {
+                    self.print_col = 0;
+                }
+
+                '\t' => {
+                    self.print_col += 8 - self.print_col % 8;
+                }
+
+                _ => {
+                    self.print_col += 1;
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn bool_num(value: bool) -> f64 { if value { 1.0 } else { 0.0 } }

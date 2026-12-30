@@ -1,5 +1,15 @@
 use minifb::{ Scale, Window, WindowOptions };
 use std::time::{ Duration, Instant };
+use font8x8::{ UnicodeFonts, BASIC_FONTS };
+
+use minifb::{ Key, KeyRepeat };
+
+use crossterm::event::{ KeyCode, KeyEvent, KeyModifiers };
+
+use std::collections::VecDeque;
+
+pub const TEXT_COLS: usize = WIDTH / 8;
+pub const TEXT_ROWS: usize = HEIGHT / 8;
 
 pub const WIDTH: usize = 320;
 pub const HEIGHT: usize = 200;
@@ -25,6 +35,10 @@ pub struct Graphics {
     last_present: Instant,
 
     pub last_point: (i32, i32),
+    pub palette: [u32; 16],
+    pub key_labels: bool,
+
+    key_events: VecDeque<KeyEvent>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -116,6 +130,10 @@ impl Graphics {
 
             last_present: Instant::now(),
             last_point: (160, 100),
+
+            palette: PALETTE,
+            key_labels: false,
+            key_events: VecDeque::new(),
         })
     }
 
@@ -147,13 +165,16 @@ impl Graphics {
         let page = &self.pages[self.visible_page];
 
         for (pixel, &color) in self.framebuffer.iter_mut().zip(page.iter()) {
-            *pixel = PALETTE[color as usize];
+            *pixel = self.palette[color as usize];
         }
 
+        // KEY ON 상태라면 하단 기능 키 표시
+        self.draw_key_labels();
         self.window
             .update_with_buffer(&self.framebuffer, WIDTH, HEIGHT)
             .map_err(|e| e.to_string())?;
-
+        // 화면 갱신 직후 키 수집
+        self.collect_keys();
         self.last_present = Instant::now();
 
         Ok(())
@@ -438,5 +459,194 @@ impl Graphics {
         self.last_point = (x, y);
 
         Ok(())
+    }
+
+    pub fn draw_char(&mut self, col: usize, row: usize, ch: char) {
+        if col >= TEXT_COLS || row >= TEXT_ROWS {
+            return;
+        }
+
+        let glyph = BASIC_FONTS.get(ch)
+            .or_else(|| BASIC_FONTS.get('?'))
+            .unwrap_or([0; 8]);
+
+        let px = col * 8;
+        let py = row * 8;
+
+        for (dy, bits) in glyph.iter().enumerate() {
+            for dx in 0..8 {
+                let color = if (bits & (1u8 << dx)) != 0 {
+                    self.foreground
+                } else {
+                    self.background
+                };
+
+                self.pset((px + dx) as i32, (py + dy) as i32, color);
+            }
+        }
+    }
+
+    pub fn scroll_text(&mut self) {
+        let page = &mut self.pages[self.active_page];
+
+        let line_size = WIDTH * 8;
+
+        page.copy_within(line_size.., 0);
+
+        let start = page.len() - line_size;
+
+        page[start..].fill(self.background);
+    }
+
+    pub fn set_palette(&mut self, attribute: usize, color: usize) -> Result<(), String> {
+        if attribute >= 16 || color >= 64 {
+            return Err("Illegal function call".into());
+        }
+
+        let r = (((color & 4) != 0) as u32) * 170 + (((color & 32) != 0) as u32) * 85;
+
+        let g = (((color & 2) != 0) as u32) * 170 + (((color & 16) != 0) as u32) * 85;
+
+        let b = (((color & 1) != 0) as u32) * 170 + (((color & 8) != 0) as u32) * 85;
+
+        self.palette[attribute] = (r << 16) | (g << 8) | b;
+
+        Ok(())
+    }
+
+    pub fn reset_palette(&mut self) {
+        self.palette = PALETTE;
+    }
+
+    fn convert_key(&self, key: Key) -> Option<KeyEvent> {
+        let shift =
+            self.window.is_key_down(Key::LeftShift) || self.window.is_key_down(Key::RightShift);
+
+        let ctrl =
+            self.window.is_key_down(Key::LeftCtrl) || self.window.is_key_down(Key::RightCtrl);
+
+        let mut modifiers = KeyModifiers::NONE;
+
+        if shift {
+            modifiers |= KeyModifiers::SHIFT;
+        }
+
+        if ctrl {
+            modifiers |= KeyModifiers::CONTROL;
+        }
+
+        let n = key as usize;
+
+        // 영문자
+        let code = if (Key::A as usize..=Key::Z as usize).contains(&n) {
+            let base = if shift { b'A' } else { b'a' };
+
+            KeyCode::Char((base + ((n - (Key::A as usize)) as u8)) as char)
+
+            // 숫자
+        } else if (Key::Key0 as usize..=Key::Key9 as usize).contains(&n) {
+            let digit = n - (Key::Key0 as usize);
+
+            let ch = if shift { b")!@#$%^&*("[digit] } else { b'0' + (digit as u8) };
+
+            KeyCode::Char(ch as char)
+
+            // F1~F10
+        } else if (Key::F1 as usize..=Key::F10 as usize).contains(&n) {
+            KeyCode::F((n - (Key::F1 as usize) + 1) as u8)
+        } else {
+            match key {
+                Key::Up => KeyCode::Up,
+                Key::Down => KeyCode::Down,
+                Key::Left => KeyCode::Left,
+                Key::Right => KeyCode::Right,
+
+                Key::Enter => KeyCode::Enter,
+                Key::Escape => KeyCode::Esc,
+                Key::Backspace => KeyCode::Backspace,
+                Key::Tab => KeyCode::Tab,
+
+                Key::Space => KeyCode::Char(' '),
+
+                Key::Minus => KeyCode::Char(if shift { '_' } else { '-' }),
+
+                Key::Equal => KeyCode::Char(if shift { '+' } else { '=' }),
+
+                Key::Comma => KeyCode::Char(if shift { '<' } else { ',' }),
+
+                Key::Period => KeyCode::Char(if shift { '>' } else { '.' }),
+
+                Key::Slash => KeyCode::Char(if shift { '?' } else { '/' }),
+
+                Key::Semicolon => KeyCode::Char(if shift { ':' } else { ';' }),
+
+                Key::Apostrophe => KeyCode::Char(if shift { '"' } else { '\'' }),
+
+                Key::LeftBracket => KeyCode::Char(if shift { '{' } else { '[' }),
+
+                Key::RightBracket => KeyCode::Char(if shift { '}' } else { ']' }),
+
+                Key::Backslash => KeyCode::Char(if shift { '|' } else { '\\' }),
+
+                Key::Backquote => KeyCode::Char(if shift { '~' } else { '`' }),
+
+                Key::Delete => KeyCode::Delete,
+                Key::Home => KeyCode::Home,
+                Key::End => KeyCode::End,
+                Key::PageUp => KeyCode::PageUp,
+                Key::PageDown => KeyCode::PageDown,
+
+                _ => {
+                    return None;
+                }
+            }
+        };
+
+        Some(KeyEvent::new(code, modifiers))
+    }
+
+    fn collect_keys(&mut self) {
+        let keys = self.window.get_keys_pressed(KeyRepeat::Yes);
+
+        for key in keys {
+            if let Some(event) = self.convert_key(key) {
+                if self.key_events.len() >= 256 {
+                    self.key_events.pop_front();
+                }
+
+                self.key_events.push_back(event);
+            }
+        }
+    }
+
+    pub fn pop_key(&mut self) -> Option<KeyEvent> {
+        self.key_events.pop_front()
+    }
+
+    fn draw_key_labels(&mut self) {
+        if !self.key_labels {
+            return;
+        }
+
+        let labels = "1 F1    2 F2    3 F3    4 F4    5 F5";
+
+        let mut chars = labels.chars();
+
+        for col in 0..TEXT_COLS {
+            let ch = chars.next().unwrap_or(' ');
+
+            let glyph = BASIC_FONTS.get(ch).unwrap_or([0; 8]);
+
+            for (dy, bits) in glyph.iter().enumerate() {
+                for dx in 0..8 {
+                    let x = col * 8 + dx;
+                    let y = HEIGHT - 8 + dy;
+
+                    let color = if (bits & (1u8 << dx)) != 0 { 0x000000 } else { 0xaaaaaa };
+
+                    self.framebuffer[y * WIDTH + x] = color;
+                }
+            }
+        }
     }
 }

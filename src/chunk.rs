@@ -89,13 +89,17 @@ pub enum Op {
     Pcopy,
     GetSprite,
     PutSprite,
+    Width,
+    Palette,
+    KeyDefine,
+    KeyDisplay,
 }
 
 impl Op {
     pub fn decode(byte: u8) -> Result<Self, String> {
         use Op::*;
 
-        const OPS: [Op; 86] = [
+        const OPS: [Op; 90] = [
             Constant,
             GetGlobal,
             SetGlobal,
@@ -182,6 +186,10 @@ impl Op {
             Pcopy,
             GetSprite,
             PutSprite,
+            Width,
+            Palette,
+            KeyDefine,
+            KeyDisplay,
         ];
 
         OPS.into_iter()
@@ -224,7 +232,9 @@ impl Op {
                 Self::Circle |
                 Self::Paint |
                 Self::GetSprite |
-                Self::PutSprite
+                Self::PutSprite |
+                Self::Palette |
+                Self::KeyDisplay
         )
     }
 }

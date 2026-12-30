@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::io::IsTerminal;
 use crossterm::event::KeyEvent;
 use crate::value::{ Value, BasicType };
-use crate::graphics::{ Graphics, PAGE_COUNT, PutMode, sprite_layout };
+use crate::graphics::{ Graphics, PAGE_COUNT, PutMode, sprite_layout, TEXT_COLS, TEXT_ROWS };
 
 struct BasicArray {
     lower_bound: usize,
@@ -67,7 +67,7 @@ pub struct Vm {
     error_handler: Option<usize>,
     error_frame: Option<ErrorFrame>,
     return_stack: Vec<ReturnFrame>,
-    key_traps: [KeyTrap; 14],
+    key_traps: [KeyTrap; 20],
     key_queue: VecDeque<KeyEvent>,
     rng_state: u32,
     screen_row: usize,
@@ -76,6 +76,9 @@ pub struct Vm {
     fn_stack: Vec<FnFrame>,
     fn_defined: Vec<Option<usize>>,
     graphics: Option<Graphics>,
+    text_width: usize,
+    key_labels: bool,
+    custom_keys: [Option<u8>; 6],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +134,7 @@ impl Vm {
             error_handler: None,
             error_frame: None,
             return_stack: Vec::new(),
-            key_traps: [KeyTrap::default(); 14],
+            key_traps: [KeyTrap::default(); 20],
             key_queue: VecDeque::new(),
             rng_state: 0x50000,
             screen_row: 1,
@@ -140,6 +143,9 @@ impl Vm {
             fn_stack: Vec::new(),
             fn_defined: vec![None; chunk.function_names.len()],
             graphics: None,
+            text_width: 80,
+            key_labels: false,
+            custom_keys: [None; 6],
         }
     }
 
@@ -401,7 +407,11 @@ impl Vm {
                     return Err("invalid TAB position".into());
                 }
 
-                let target = (n as usize) - 1;
+                let target = if self.graphics.is_some() {
+                    ((n as usize) - 1) % self.text_width
+                } else {
+                    (n as usize) - 1
+                };
 
                 // 목표 위치를 이미 지나쳤으면 다음 줄 이동
                 if self.print_col > target {
@@ -486,13 +496,16 @@ impl Vm {
 
                 out.flush().map_err(|e| e.to_string())?;
 
-                let mut buffer = String::new();
-
-                let count = input.read_line(&mut buffer).map_err(|e| e.to_string())?;
-
-                if count == 0 {
-                    return Err("unexpected end of input".into());
-                }
+                let buffer = if self.graphics.is_some() {
+                    self.read_graphics_line(out)?
+                } else {
+                    let mut buffer = String::new();
+                    let count = input.read_line(&mut buffer).map_err(|e| e.to_string())?;
+                    if count == 0 {
+                        return Err("unexpected end of input".into());
+                    }
+                    buffer
+                };
 
                 // 문자열 또는 숫자 입력
                 let value = if matches!(op, InputString | InputStringRaw) {
@@ -512,9 +525,10 @@ impl Vm {
 
                 self.stack.push(value);
 
-                self.print_col = 0;
-
-                self.screen_row = (self.screen_row + 1).min(25);
+                if self.graphics.is_none() {
+                    self.print_col = 0;
+                    self.screen_row = (self.screen_row + 1).min(25);
+                }
             }
             PrintString => {
                 let index = self.arg()?;
@@ -541,7 +555,7 @@ impl Vm {
                 };
 
                 let col = if (mask & 0b010) != 0 {
-                    Some(self.pop_screen_position(80)?)
+                    Some(self.pop_screen_position(self.text_width as u32)?)
                 } else {
                     None
                 };
@@ -551,6 +565,16 @@ impl Vm {
                 } else {
                     None
                 };
+
+                if self.graphics.is_some() {
+                    if let Some(c) = col {
+                        self.print_col = (c as usize) - 1;
+                    }
+                    if let Some(r) = row {
+                        self.screen_row = r as usize;
+                    }
+                    return Ok(VmStatus::Running);
+                }
 
                 // 커서 위치 이동
                 match (row, col) {
@@ -1098,6 +1122,69 @@ impl Vm {
 
                 graphics.pcopy(source as usize, destination as usize)?;
             }
+            KeyDefine => {
+                let text = match self.pop()? {
+                    Value::Text(text) => text,
+                    _ => {
+                        return Err("Type mismatch".into());
+                    }
+                };
+
+                let index = self.pop_key_index()?;
+
+                if index < 14 {
+                    return Err("KEY 1-10 macro definitions not implemented".into());
+                }
+
+                let bytes: Vec<u32> = text
+                    .chars()
+                    .map(|ch| ch as u32)
+                    .collect();
+
+                if bytes.len() != 2 || bytes[0] != 0 || bytes[1] > 255 {
+                    return Err("Illegal function call: invalid KEY definition".into());
+                }
+
+                self.custom_keys[index - 14] = Some(bytes[1] as u8);
+                self.key_traps[index].pending = false;
+            }
+            KeyDisplay => {
+                let enabled = self.arg()? != 0;
+                self.key_labels = enabled;
+                if let Some(graphics) = self.graphics.as_mut() {
+                    graphics.key_labels = enabled;
+                }
+            }
+            Width => {
+                let width = self.pop_graphics_int()?;
+
+                if width != 40 && width != 80 {
+                    return Err("Illegal function call".into());
+                }
+
+                if self.graphics.is_some() && width != 40 {
+                    return Err("SCREEN 7 requires WIDTH 40".into());
+                }
+
+                self.text_width = width as usize;
+                self.print_col = 0;
+                self.screen_row = 1;
+            }
+
+            Palette => {
+                let mode = self.arg()?;
+
+                if mode == 0 {
+                    let graphics = self.graphics.as_mut().ok_or("graphics required")?;
+
+                    graphics.reset_palette();
+                } else {
+                    let color = self.pop_color(63)?;
+                    let attribute = self.pop_color(15)?;
+                    let graphics = self.graphics.as_mut().ok_or("graphics required")?;
+                    graphics.set_palette(attribute, color)?;
+                }
+            }
             GetSprite => {
                 let operand = self.arg()?;
 
@@ -1293,6 +1380,10 @@ impl Vm {
     }
 
     fn write_text(&mut self, out: &mut impl Write, text: &str) -> Result<(), String> {
+        if self.graphics.is_some() {
+            return self.write_graphics_text(text);
+        }
+
         if self.raw_mode {
             write!(out, "{}", text.replace('\n', "\r\n")).map_err(|e| e.to_string())?;
         } else {
@@ -1507,27 +1598,67 @@ impl Vm {
     fn pop_key_index(&mut self) -> Result<usize, String> {
         let n = self.pop_number()?;
 
-        if !n.is_finite() || n.fract() != 0.0 || !(1.0..=14.0).contains(&n) {
+        if !n.is_finite() || n.fract() != 0.0 || !(1.0..=20.0).contains(&n) {
             return Err("Illegal key number".into());
         }
 
         Ok((n as usize) - 1)
     }
 
-    fn key_index(code: KeyCode) -> Option<usize> {
-        match code {
-            KeyCode::F(n) if (1..=10).contains(&n) => { Some((n as usize) - 1) }
-
-            KeyCode::Up => Some(10),
-            KeyCode::Left => Some(11),
-            KeyCode::Right => Some(12),
-            KeyCode::Down => Some(13),
-
-            _ => None,
+    fn key_index(&self, key: &KeyEvent) -> Option<usize> {
+        match key.code {
+            KeyCode::F(n) if (1..=10).contains(&n) => {
+                return Some((n as usize) - 1);
+            }
+            KeyCode::Up => {
+                return Some(10);
+            }
+            KeyCode::Left => {
+                return Some(11);
+            }
+            KeyCode::Right => {
+                return Some(12);
+            }
+            KeyCode::Down => {
+                return Some(13);
+            }
+            _ => {}
         }
+
+        // 현재 사용자 정의 키는 modifier 0만 지원
+        if !key.modifiers.is_empty() {
+            return None;
+        }
+
+        let scan = Self::scan_code(key.code)?;
+
+        self.custom_keys
+            .iter()
+            .position(|entry| *entry == Some(scan))
+            .map(|index| index + 14)
     }
 
     fn read_terminal_key(&mut self, blocking: bool) -> Result<Option<KeyEvent>, String> {
+        if self.graphics.is_some() {
+            loop {
+                let graphics = self.graphics.as_mut().ok_or("graphics unavailable")?;
+                graphics.tick()?;
+                if let Some(key) = graphics.pop_key() {
+                    if
+                        key.modifiers.contains(KeyModifiers::CONTROL) &&
+                        matches!(key.code, KeyCode::Char('c' | 'C'))
+                    {
+                        return Err("Interrupted".into());
+                    }
+                    return Ok(Some(key));
+                }
+                if !blocking {
+                    return Ok(None);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
         self.enter_raw_mode()?;
 
         loop {
@@ -1558,7 +1689,7 @@ impl Vm {
             return false;
         }
 
-        let Some(index) = Self::key_index(key.code) else {
+        let Some(index) = self.key_index(key) else {
             return false;
         };
 
@@ -1582,7 +1713,7 @@ impl Vm {
             .iter()
             .any(|trap| { trap.target.is_some() && trap.mode != KeyMode::Off });
 
-        if !enabled || !io::stdin().is_terminal() {
+        if !enabled || (self.graphics.is_none() && !io::stdin().is_terminal()) {
             return Ok(());
         }
 
@@ -1681,6 +1812,15 @@ impl Vm {
 
         if argc < min || argc > max {
             return Err("Wrong number of arguments".into());
+        }
+
+        if name == "FRE" {
+            // 숫자 또는 문자열 인자를 모두 허용
+            self.pop()?;
+            let free = self.free_memory();
+            self.stack.push(Value::Number(free));
+
+            return Ok(());
         }
 
         let mut args = Vec::new();
@@ -1881,8 +2021,13 @@ impl Vm {
             }
         }
 
+        self.text_width = if mode == 7 { TEXT_COLS } else { 80 };
         self.print_col = 0;
         self.screen_row = 1;
+
+        if let Some(graphics) = self.graphics.as_mut() {
+            graphics.key_labels = self.key_labels;
+        }
 
         Ok(())
     }
@@ -1940,6 +2085,165 @@ impl Vm {
         }
 
         values[..required].iter().map(Self::sprite_word).collect()
+    }
+
+    fn graphics_newline(&mut self) {
+        self.print_col = 0;
+
+        if self.screen_row < TEXT_ROWS {
+            self.screen_row += 1;
+        } else if let Some(graphics) = self.graphics.as_mut() {
+            graphics.scroll_text();
+        }
+    }
+
+    fn write_graphics_text(&mut self, text: &str) -> Result<(), String> {
+        for ch in text.chars() {
+            match ch {
+                '\n' => {
+                    self.graphics_newline();
+                }
+                '\r' => {
+                    self.print_col = 0;
+                }
+                '\t' => {
+                    let target = (self.print_col / 14 + 1) * 14;
+
+                    if target >= self.text_width {
+                        self.graphics_newline();
+                    } else {
+                        self.print_col = target;
+                    }
+                }
+
+                _ => {
+                    if self.print_col >= self.text_width {
+                        self.graphics_newline();
+                    }
+
+                    let graphics = self.graphics.as_mut().ok_or("graphics unavailable")?;
+
+                    graphics.draw_char(self.print_col, self.screen_row.saturating_sub(1), ch);
+
+                    self.print_col += 1;
+
+                    if self.print_col >= self.text_width {
+                        self.graphics_newline();
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn read_graphics_line(&mut self, out: &mut impl Write) -> Result<String, String> {
+        let mut result = String::new();
+
+        if self.print_col + 1 >= self.text_width {
+            self.graphics_newline();
+        }
+
+        let start_col = self.print_col;
+
+        loop {
+            let Some(key) = self.next_input_key(true)? else {
+                continue;
+            };
+
+            match key.code {
+                KeyCode::Enter => {
+                    self.write_text(out, "\n")?;
+
+                    return Ok(result);
+                }
+                KeyCode::Esc => {
+                    return Err("Interrupted".into());
+                }
+                KeyCode::Backspace => {
+                    if result.pop().is_some() && self.print_col > start_col {
+                        self.print_col -= 1;
+
+                        if let Some(graphics) = self.graphics.as_mut() {
+                            graphics.draw_char(self.print_col, self.screen_row - 1, ' ');
+                        }
+                    }
+                }
+                KeyCode::Char(ch) => {
+                    if !ch.is_control() && self.print_col + 1 < self.text_width {
+                        result.push(ch);
+
+                        self.write_text(out, &ch.to_string())?;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn scan_code(code: KeyCode) -> Option<u8> {
+        match code {
+            KeyCode::Esc => Some(0x01),
+            KeyCode::Backspace => Some(0x0e),
+            KeyCode::Tab => Some(0x0f),
+            KeyCode::Enter => Some(0x1c),
+
+            KeyCode::Char(' ') => Some(0x39),
+
+            KeyCode::Home => Some(0x47),
+            KeyCode::PageUp => Some(0x49),
+            KeyCode::End => Some(0x4f),
+            KeyCode::PageDown => Some(0x51),
+            KeyCode::Delete => Some(0x53),
+
+            KeyCode::Char(c) => {
+                let c = c.to_ascii_lowercase();
+
+                if c.is_ascii_lowercase() {
+                    const SCANS: [u8; 26] = [
+                        0x1e, 0x30, 0x2e, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26,
+                        0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1f, 0x14, 0x16, 0x2f, 0x11, 0x2d,
+                        0x15, 0x2c,
+                    ];
+
+                    Some(SCANS[((c as u8) - b'a') as usize])
+                } else if c == '0' {
+                    Some(0x0b)
+                } else if ('1'..='9').contains(&c) {
+                    Some((c as u8) - b'1' + 2)
+                } else {
+                    None
+                }
+            }
+
+            _ => None,
+        }
+    }
+
+    fn free_memory(&self) -> f64 {
+        const MEMORY_BUDGET: usize = 16 * 1024 * 1024;
+        let value_size = std::mem::size_of::<Value>();
+        let mut used = self.chunk.code.len();
+
+        for value in &self.globals {
+            used += value_size;
+
+            if let Value::Text(text) = value {
+                used += text.capacity();
+            }
+        }
+
+        for array in self.arrays.iter().flatten() {
+            used += array.values.len() * value_size;
+
+            for value in &array.values {
+                if let Value::Text(text) = value {
+                    used += text.capacity();
+                }
+            }
+        }
+
+        MEMORY_BUDGET.saturating_sub(used) as f64
     }
 }
 

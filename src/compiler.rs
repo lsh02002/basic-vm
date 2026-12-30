@@ -854,19 +854,36 @@ impl Compiler {
     }
 
     fn key_statement(&mut self) -> Result<(), String> {
-        self.key_number_expr()?;
+        // KEY ON / KEY OFF : 기능 키 표시
+        if self.peek() == &Token::On || self.peek() == &Token::Off {
+            let enabled = self.advance() == Token::On;
+            self.emit_arg(Op::KeyDisplay, enabled as u32);
+            return Ok(());
+        }
 
-        let op = match self.advance() {
-            Token::On => Op::KeyOn,
-            Token::Off => Op::KeyOff,
-            Token::Stop => Op::KeyStop,
+        // KEY(번호) ON/OFF/STOP
+        if self.peek() == &Token::LParen {
+            self.key_number_expr()?;
 
-            other => {
-                return Err(format!("expected ON, OFF or STOP, got {other:?}"));
-            }
-        };
+            let op = match self.advance() {
+                Token::On => Op::KeyOn,
+                Token::Off => Op::KeyOff,
+                Token::Stop => Op::KeyStop,
 
-        self.emit(op);
+                other => {
+                    return Err(format!("expected ON, OFF or STOP, got {other:?}"));
+                }
+            };
+            self.emit(op);
+
+            return Ok(());
+        }
+
+        // KEY 번호, 문자열
+        self.expression(1)?;
+        self.expect(Token::Comma)?;
+        self.expression(1)?;
+        self.emit(Op::KeyDefine);
 
         Ok(())
     }
@@ -1318,6 +1335,18 @@ impl Compiler {
                 self.expression(1)?;
 
                 self.emit(Op::RaiseError);
+            }
+            Width => {
+                self.expression(1)?;
+
+                self.emit(Op::Width);
+            }
+            Palette => self.palette_statement()?,
+            Window | View => {
+                // 인자 없는 기본 좌표계 문법 지원
+                if !self.at_statement_end() {
+                    return Err("custom WINDOW/VIEW not implemented".into());
+                }
             }
             Screen => self.screen_statement()?,
             Pset => self.pixel_statement(Op::Pset)?,
@@ -1900,6 +1929,21 @@ impl Compiler {
         }
 
         self.emit_arg(Op::PutSprite, operand | mode);
+
+        Ok(())
+    }
+
+    fn palette_statement(&mut self) -> Result<(), String> {
+        if self.at_statement_end() {
+            self.emit_arg(Op::Palette, 0);
+
+            return Ok(());
+        }
+
+        self.expression(1)?;
+        self.expect(Token::Comma)?;
+        self.expression(1)?;
+        self.emit_arg(Op::Palette, 1);
 
         Ok(())
     }

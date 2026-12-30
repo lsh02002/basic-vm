@@ -21,6 +21,7 @@ pub const FUNCTIONS: &[(&str, usize, usize)] = &[
     ("CSRLIN", 0, 0),
     ("ERR", 0, 0),
     ("ERL", 0, 0),
+    ("FRE", 1, 1),
 ];
 
 pub fn lookup(name: &str) -> Option<usize> {

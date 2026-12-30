@@ -83,6 +83,10 @@ pub enum Token {
     Pcopy,
     Get,
     Put,
+    Width,
+    Palette,
+    Window,
+    View,
 }
 
 pub fn scan(source: &str) -> Result<Vec<Token>, String> {
@@ -256,6 +260,10 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                     "PCOPY" => Pcopy,
                     "GET" => Get,
                     "PUT" => Put,
+                    "WIDTH" => Width,
+                    "PALETTE" => Palette,
+                    "WINDOW" => Window,
+                    "VIEW" => View,
                     _ => Ident(word),
                 }
             }

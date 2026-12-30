@@ -282,8 +282,7 @@ impl Vm {
 
                     self.print_col = 0;
 
-                    self.screen_row =
-                        (self.screen_row + 1).min(25);
+                    self.screen_row = (self.screen_row + 1).min(25);
 
                     return Ok(VmStatus::Stopped);
                 }
@@ -408,8 +407,7 @@ impl Vm {
 
                         self.print_col = 0;
 
-                        self.screen_row =
-                            (self.screen_row + 1).min(25);
+                        self.screen_row = (self.screen_row + 1).min(25);
                     }
                 }
             }
@@ -881,15 +879,16 @@ impl Vm {
                                 if b == 0.0 {
                                     return Err("division by zero".into());
                                 }
+
                                 a / b
                             }
 
-                            Eq => Value::Number(bool_num(a == b)),
-                            Ne => Value::Number(bool_num(a != b)),
-                            Lt => Value::Number(bool_num(a < b)),
-                            Le => Value::Number(bool_num(a <= b)),
-                            Gt => Value::Number(bool_num(a > b)),
-                            Ge => Value::Number(bool_num(a >= b)),
+                            Eq => bool_num(a == b),
+                            Ne => bool_num(a != b),
+                            Lt => bool_num(a < b),
+                            Le => bool_num(a <= b),
+                            Gt => bool_num(a > b),
+                            Ge => bool_num(a >= b),
 
                             _ => unreachable!(),
                         })
@@ -905,6 +904,10 @@ impl Vm {
 
                             Eq => Value::Number(bool_num(a == b)),
                             Ne => Value::Number(bool_num(a != b)),
+                            Lt => Value::Number(bool_num(a < b)),
+                            Le => Value::Number(bool_num(a <= b)),
+                            Gt => Value::Number(bool_num(a > b)),
+                            Ge => Value::Number(bool_num(a >= b)),
 
                             _ => {
                                 return Err("invalid string operation".into());
@@ -912,7 +915,7 @@ impl Vm {
                         }
                     }
 
-                    // 서로 다른 타입
+                    // 서로 다른 자료형
                     _ => {
                         return Err("type mismatch".into());
                     }

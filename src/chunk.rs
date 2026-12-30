@@ -10,14 +10,17 @@ pub enum Op {
     List, Stop,
     Cls, Color,
     InputRaw,
-    InputStringRaw
+    InputStringRaw,
+    Tron,
+    Troff,
+    InkeyString
 }
 
 impl Op {
     pub fn decode(byte: u8) -> Result<Self, String> {
         use Op::*;
 
-        const OPS: [Op; 36] = [
+        const OPS: [Op; 39] = [
             Constant, GetGlobal, SetGlobal,
             Add, Sub, Mul, Div, Neg,
             Eq, Ne, Lt, Le, Gt, Ge,
@@ -28,6 +31,8 @@ impl Op {
             PrintTab, PrintSpc, PrintNewline, PrintZone,
             Locate, Cls, Color,
             InputRaw, InputStringRaw,
+            Tron, Troff,
+            InkeyString
         ];
 
         OPS.into_iter()

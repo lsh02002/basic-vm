@@ -323,3 +323,49 @@ fn input_with_prompt() {
         "Name: Rust\n"
     );
 }
+
+#[test]
+fn trace_on_off() {
+    assert_eq!(
+        output(
+            "10 TRON\n\
+             20 PRINT 100\n\
+             30 TROFF\n\
+             40 PRINT 200"
+        ),
+        "[20]100\n[30]200\n"
+    );
+}
+
+#[test]
+fn swap_number() {
+    assert_eq!(
+        output(
+            "10 A = 10\n\
+             20 B = 20\n\
+             30 SWAP A, B\n\
+             40 PRINT A\n\
+             50 PRINT B"
+        ),
+        "20\n10\n"
+    );
+}
+
+#[test]
+fn swap_string() {
+    assert_eq!(
+        output(
+            "10 A$ = \"HELLO\"\n\
+             20 B$ = \"WORLD\"\n\
+             30 SWAP A$, B$\n\
+             40 PRINT A$\n\
+             50 PRINT B$"
+        ),
+        "WORLD\nHELLO\n"
+    );
+}
+
+#[test]
+fn swap_type_mismatch() {
+    assert!(compile("10 SWAP A, B$").is_err());
+}

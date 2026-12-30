@@ -1,6 +1,17 @@
 use std::io::{self, BufRead, Write};
 use crate::chunk::{Chunk, Op};
 use crate::value::Value;
+use std::time::Duration;
+use crossterm::{
+    event::{
+        self, Event, KeyCode,
+        KeyEventKind, KeyModifiers,
+    },
+    terminal::{
+        enable_raw_mode,
+        disable_raw_mode,
+    },
+};
 
 pub struct Vm {
     chunk: Chunk,
@@ -8,6 +19,8 @@ pub struct Vm {
     stack: Vec<Value>,
     globals: Vec<Value>,
     print_col: usize,
+    trace_enabled: bool,
+    raw_mode: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +28,12 @@ pub enum VmStatus {
     Running,
     Stopped,
     Halted,
+}
+
+impl Drop for Vm {
+    fn drop(&mut self) {
+        let _ = self.leave_raw_mode();
+    }
 }
 
 impl Vm {
@@ -33,6 +52,8 @@ impl Vm {
                 })
                 .collect(),
             print_col: 0,
+            trace_enabled: false,
+            raw_mode: false
         }
     }
 
@@ -83,8 +104,51 @@ impl Vm {
         input: &mut impl BufRead,
         out: &mut impl Write,
     ) -> Result<VmStatus, String> {
+        let result = self.run_loop(input, out);
+
+        // 종료, 중단, 오류 발생 시 복구
+        let cleanup = self.leave_raw_mode();
+
+        match result {
+            Ok(status) => {
+                cleanup?;
+                Ok(status)
+            }
+
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn run_loop(
+        &mut self,
+        input: &mut impl BufRead,
+        out: &mut impl Write,
+    ) -> Result<VmStatus, String> {
         loop {
             let offset = self.ip;
+
+            if self.trace_enabled {
+                if let Some(&line) = self.chunk.lines.get(offset) {
+                    let is_line_start = offset == 0
+                        || self.chunk.lines.get(offset - 1)
+                            .copied() != Some(line);
+
+                    let is_implicit_halt =
+                        offset + 1 == self.chunk.code.len()
+                        && self.chunk.code.get(offset)
+                            == Some(&(Op::Halt as u8));
+
+                    if is_line_start && !is_implicit_halt {
+                        self.write_text(
+                            out,
+                            &format!("[{line}]"),
+                        )?;
+
+                        out.flush()
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+            }
 
             let opcode = self.chunk.code
                 .get(offset)
@@ -111,6 +175,8 @@ impl Vm {
                 VmStatus::Running => {}
 
                 VmStatus::Stopped => {
+                    self.leave_raw_mode()?;
+
                     let line = self.chunk.lines
                         .get(offset)
                         .copied()
@@ -286,6 +352,8 @@ impl Vm {
             }
             op @ (Input | InputString |
                 InputRaw | InputStringRaw) => {
+
+                self.leave_raw_mode()?;
 
                 // 기본 물음표 출력 여부
                 if matches!(op, Input | InputString) {
@@ -477,6 +545,20 @@ impl Vm {
                 out.flush()
                     .map_err(|e| e.to_string())?;
             }
+            Tron => {
+                self.trace_enabled = true;
+            }
+            Troff => {
+                self.trace_enabled = false;
+            }
+            InkeyString => {
+                out.flush()
+                    .map_err(|e| e.to_string())?;
+
+                let key = self.read_inkey()?;
+
+                self.stack.push(Value::Text(key));
+            }
             Stop => return Ok(VmStatus::Stopped),
             Halt => return Ok(VmStatus::Halted),
             op @ (Add | Sub | Mul | Div |
@@ -542,8 +624,13 @@ impl Vm {
         out: &mut impl Write,
         text: &str,
     ) -> Result<(), String> {
-        write!(out, "{text}")
-            .map_err(|e| e.to_string())?;
+        if self.raw_mode {
+            write!(out, "{}", text.replace('\n', "\r\n"))
+                .map_err(|e| e.to_string())?;
+        } else {
+            write!(out, "{text}")
+                .map_err(|e| e.to_string())?;
+        }
 
         for c in text.chars() {
             match c {
@@ -598,7 +685,86 @@ impl Vm {
         }
 
         Ok(value as usize)
-    } 
+    }
+
+    pub fn set_trace(&mut self, enabled: bool) {
+        self.trace_enabled = enabled;
+    }
+
+    pub fn trace_enabled(&self) -> bool {
+        self.trace_enabled
+    }
+
+    fn enter_raw_mode(&mut self) -> Result<(), String> {
+        if !self.raw_mode {
+            enable_raw_mode()
+                .map_err(|e| e.to_string())?;
+
+            self.raw_mode = true;
+        }
+
+        Ok(())
+    }
+
+    fn leave_raw_mode(&mut self) -> Result<(), String> {
+        if self.raw_mode {
+            disable_raw_mode()
+                .map_err(|e| e.to_string())?;
+
+            self.raw_mode = false;
+        }
+
+        Ok(())
+    }
+
+    fn read_inkey(&mut self) -> Result<String, String> {
+        self.enter_raw_mode()?;
+
+        while event::poll(Duration::ZERO)
+            .map_err(|e| e.to_string())?
+        {
+            if let Event::Key(key) = event::read()
+                .map_err(|e| e.to_string())?
+            {
+                // 키를 떼는 이벤트 무시
+                if key.kind == KeyEventKind::Release {
+                    continue;
+                }
+
+                // Ctrl+C로 프로그램 중단
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && matches!(
+                        key.code,
+                        KeyCode::Char('c' | 'C')
+                    )
+                {
+                    return Err("Interrupted".into());
+                }
+
+                let value = match key.code {
+                    KeyCode::Char(c) => c.to_string(),
+
+                    KeyCode::Enter => "\r".into(),
+                    KeyCode::Esc => "\x1b".into(),
+                    KeyCode::Backspace => "\x08".into(),
+                    KeyCode::Tab => "\t".into(),
+
+                    // DOS 확장 키 코드
+                    KeyCode::Up    => "\0H".into(),
+                    KeyCode::Down  => "\0P".into(),
+                    KeyCode::Left  => "\0K".into(),
+                    KeyCode::Right => "\0M".into(),
+
+                    _ => continue,
+                };
+
+                return Ok(value);
+            }
+        }
+
+        // 누른 키가 없음
+        Ok(String::new())
+    }
 }
 
 fn bool_num(value: bool) -> f64 { if value { 1.0 } else { 0.0 } }

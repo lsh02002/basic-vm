@@ -188,6 +188,7 @@ pub fn repl(dump: bool) -> Result<(), String> {
     let mut editor = Editor::default();
 
     let mut suspended: Option<Vm> = None;
+    let mut trace_enabled = false;
 
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -277,10 +278,16 @@ pub fn repl(dump: bool) -> Result<(), String> {
 
                     let mut vm = Vm::new(&chunk);
 
-                    let status = vm.run_until_stop(
+                    vm.set_trace(trace_enabled);
+
+                    let result = vm.run_until_stop(
                         &mut input,
                         &mut out,
-                    )?;
+                    );
+
+                    trace_enabled = vm.trace_enabled();
+
+                    let status = result?;
 
                     if status == VmStatus::Stopped {
                         suspended = Some(vm);
@@ -291,10 +298,14 @@ pub fn repl(dump: bool) -> Result<(), String> {
                     let mut vm = suspended.take()
                         .ok_or("Can't continue")?;
 
-                    let status = vm.run_until_stop(
+                    let result = vm.run_until_stop(
                         &mut input,
                         &mut out,
-                    )?;
+                    );
+
+                    trace_enabled = vm.trace_enabled();
+
+                    let status = result?;
 
                     if status == VmStatus::Stopped {
                         suspended = Some(vm);
@@ -304,6 +315,7 @@ pub fn repl(dump: bool) -> Result<(), String> {
                 "NEW" => {
                     editor.lines.clear();
                     suspended = None;
+                    trace_enabled = false;
                 }
 
                 "RENUM" => {
@@ -312,6 +324,22 @@ pub fn repl(dump: bool) -> Result<(), String> {
 
                     editor.renum(new_start, old_start, step)?;
                     suspended = None;
+                }
+
+                "TRON" => {
+                    trace_enabled = true;
+
+                    if let Some(vm) = suspended.as_mut() {
+                        vm.set_trace(true);
+                    }
+                }
+
+                "TROFF" => {
+                    trace_enabled = false;
+
+                    if let Some(vm) = suspended.as_mut() {
+                        vm.set_trace(false);
+                    }
                 }
 
                 _ => return Err("unknown command".into()),

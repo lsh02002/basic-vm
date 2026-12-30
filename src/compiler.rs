@@ -472,6 +472,46 @@ impl Compiler {
         Ok(())
     }
 
+    fn swap_statement(&mut self) -> Result<(), String> {
+        // 첫 번째 변수
+        let a = match self.advance() {
+            Token::Ident(name) => name,
+
+            _ => return Err(
+                "expected variable after SWAP".into()
+            ),
+        };
+
+        self.expect(Token::Comma)?;
+
+        // 두 번째 변수
+        let b = match self.advance() {
+            Token::Ident(name) => name,
+
+            _ => return Err(
+                "expected second variable".into()
+            ),
+        };
+
+        // 두 변수의 자료형 검사
+        if a.ends_with('$') != b.ends_with('$') {
+            return Err("SWAP type mismatch".into());
+        }
+
+        let slot_a = self.global(a)?;
+        let slot_b = self.global(b)?;
+
+        // 두 변수의 값을 스택에 저장
+        self.emit_arg(Op::GetGlobal, slot_a);
+        self.emit_arg(Op::GetGlobal, slot_b);
+
+        // 반대 순서로 값 저장
+        self.emit_arg(Op::SetGlobal, slot_a);
+        self.emit_arg(Op::SetGlobal, slot_b);
+
+        Ok(())
+    }
+
     fn statement(&mut self) -> Result<(), String> {
         use Token::*;
         match self.advance() {
@@ -500,6 +540,7 @@ impl Compiler {
             Locate => self.locate_statement()?,
             List => self.list_statement()?,
             Color => self.color_statement()?,
+            Swap => self.swap_statement()?,
             Input => {
                 let mut show_question = true;
 
@@ -544,9 +585,14 @@ impl Compiler {
 
                 self.emit(op);
                 self.emit_arg(Op::SetGlobal, slot);
-            }            
+            }
+            InkeyString => {
+                self.emit(Op::InkeyString);
+            }
             Stop => self.emit(Op::Stop),
-            Cls => self.emit(Op::Cls),            
+            Cls => self.emit(Op::Cls),
+            Tron => self.emit(Op::Tron),
+            Troff => self.emit(Op::Troff),
             End => self.emit(Op::Halt),
             other => return Err(format!("expected statement, got {other:?}")),
         }
@@ -569,6 +615,9 @@ impl Compiler {
             StringLit(value) => {
                 let index = self.chunk.string_constant(value)?;
                 self.emit_arg(Op::StringConstant, index);
+            }
+            InkeyString => {
+                self.emit(Op::InkeyString);
             }
             Minus => { self.expression(4)?; self.emit(Op::Neg); }
             Plus => self.expression(4)?,

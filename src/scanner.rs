@@ -7,6 +7,9 @@ pub enum Token {
     For, To, Step, Next, Input, While, Wend,
     List, Stop,
     Cls, Color,
+    Tron, Troff,
+    Swap,
+    InkeyString,
 }
 
 pub fn scan(source: &str) -> Result<Vec<Token>, String> {
@@ -58,6 +61,10 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                     "TAB" => Tab, "SPC" => Spc, "LOCATE" => Locate,
                     "CLS" => Cls,
                     "COLOR" => Color,
+                    "TRON" => Tron,
+                    "TROFF" => Troff,
+                    "SWAP" => Swap,
+                    "INKEY$" => InkeyString,
                     "GOTO" => Goto, "END" => End, _ => Ident(word),                    
                 }
             }

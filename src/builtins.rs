@@ -115,7 +115,9 @@ pub fn error_code(message: &str) -> u32 {
         msg.contains("illegal function") ||
         msg.contains("illegal key") ||
         msg.contains("illegal screen") ||
-        msg.contains("illegal color")
+        msg.contains("illegal color") ||
+        msg.contains("sprite array too small") ||
+        msg.contains("invalid sprite")
     {
         5
     } else if msg.contains("overflow") {

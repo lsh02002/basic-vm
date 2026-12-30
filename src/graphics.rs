@@ -23,6 +23,69 @@ pub struct Graphics {
     pub background: u8,
 
     last_present: Instant,
+
+    pub last_point: (i32, i32),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum PutMode {
+    Pset,
+    Preset,
+    And,
+    Or,
+    Xor,
+}
+
+impl PutMode {
+    pub fn decode(value: usize) -> Result<Self, String> {
+        match value {
+            0 => Ok(Self::Pset),
+            1 => Ok(Self::Preset),
+            2 => Ok(Self::And),
+            3 => Ok(Self::Or),
+            4 => Ok(Self::Xor),
+
+            _ => Err("invalid PUT mode".into()),
+        }
+    }
+
+    pub fn apply(self, dst: u8, src: u8) -> u8 {
+        match self {
+            Self::Pset => src,
+            Self::Preset => src ^ 0x0f,
+            Self::And => dst & src,
+            Self::Or => dst | src,
+            Self::Xor => dst ^ src,
+        }
+    }
+}
+
+pub fn sprite_layout(words: &[i16]) -> Result<(usize, usize, usize), String> {
+    if words.len() < 2 {
+        return Err("invalid sprite header".into());
+    }
+
+    let width_bits = words[0] as u16 as usize;
+    let height = words[1] as u16 as usize;
+
+    if width_bits == 0 || width_bits % 4 != 0 {
+        return Err("invalid sprite width".into());
+    }
+
+    let width = width_bits / 4;
+
+    if width > WIDTH || height == 0 || height > HEIGHT {
+        return Err("invalid sprite dimensions".into());
+    }
+
+    let row_bytes = (width + 1) / 2;
+
+    let data_bytes = row_bytes * height;
+
+    // 헤더 2워드 + 이미지 데이터
+    let word_count = 2 + (data_bytes + 1) / 2;
+
+    Ok((width, height, word_count))
 }
 
 impl Graphics {
@@ -52,6 +115,7 @@ impl Graphics {
             background: 0,
 
             last_present: Instant::now(),
+            last_point: (160, 100),
         })
     }
 
@@ -114,6 +178,264 @@ impl Graphics {
 
             std::thread::sleep(Duration::from_millis(16));
         }
+
+        Ok(())
+    }
+
+    pub fn line(&mut self, mut x1: i32, mut y1: i32, x2: i32, y2: i32, color: u8, style: &mut u16) {
+        let dx = (x2 - x1).abs();
+        let dy = -(y2 - y1).abs();
+
+        let sx = if x1 < x2 { 1 } else { -1 };
+        let sy = if y1 < y2 { 1 } else { -1 };
+
+        let mut error = dx + dy;
+
+        loop {
+            // 스타일 마스크의 최상위 비트 검사
+            if (*style & 0x8000) != 0 {
+                self.pset(x1, y1, color);
+            }
+
+            *style = style.rotate_left(1);
+
+            if x1 == x2 && y1 == y2 {
+                break;
+            }
+
+            let e2 = error * 2;
+
+            if e2 >= dy {
+                error += dy;
+                x1 += sx;
+            }
+
+            if e2 <= dx {
+                error += dx;
+                y1 += sy;
+            }
+        }
+
+        self.last_point = (x2, y2);
+    }
+
+    pub fn rectangle(
+        &mut self,
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        color: u8,
+        filled: bool,
+        mut style: u16
+    ) {
+        let left = x1.min(x2);
+        let right = x1.max(x2);
+
+        let top = y1.min(y2);
+        let bottom = y1.max(y2);
+
+        if filled {
+            // 화면 범위 안쪽으로 제한
+            let left = left.max(0);
+            let right = right.min((WIDTH as i32) - 1);
+
+            let top = top.max(0);
+            let bottom = bottom.min((HEIGHT as i32) - 1);
+
+            for y in top..=bottom {
+                for x in left..=right {
+                    self.pset(x, y, color);
+                }
+            }
+        } else {
+            self.line(left, top, right, top, color, &mut style);
+
+            self.line(right, top, right, bottom, color, &mut style);
+
+            self.line(right, bottom, left, bottom, color, &mut style);
+
+            self.line(left, bottom, left, top, color, &mut style);
+        }
+
+        self.last_point = (x2, y2);
+    }
+
+    pub fn circle(&mut self, cx: i32, cy: i32, radius: i32, color: u8) {
+        let mut x = radius;
+        let mut y = 0;
+
+        let mut error = 1 - radius;
+
+        while x >= y {
+            self.pset(cx + x, cy + y, color);
+            self.pset(cx + y, cy + x, color);
+
+            self.pset(cx - y, cy + x, color);
+            self.pset(cx - x, cy + y, color);
+
+            self.pset(cx - x, cy - y, color);
+            self.pset(cx - y, cy - x, color);
+
+            self.pset(cx + y, cy - x, color);
+            self.pset(cx + x, cy - y, color);
+
+            y += 1;
+
+            if error < 0 {
+                error += 2 * y + 1;
+            } else {
+                x -= 1;
+
+                error += 2 * (y - x) + 1;
+            }
+        }
+
+        self.last_point = (cx, cy);
+    }
+
+    pub fn paint(&mut self, x: i32, y: i32, color: u8, border: u8) {
+        self.last_point = (x, y);
+
+        if x < 0 || y < 0 || x >= (WIDTH as i32) || y >= (HEIGHT as i32) {
+            return;
+        }
+
+        let page = &mut self.pages[self.active_page];
+
+        let mut visited = vec![false; WIDTH * HEIGHT];
+
+        let mut stack = vec![(x, y)];
+
+        while let Some((x, y)) = stack.pop() {
+            if x < 0 || y < 0 || x >= (WIDTH as i32) || y >= (HEIGHT as i32) {
+                continue;
+            }
+
+            let offset = (y as usize) * WIDTH + (x as usize);
+
+            if visited[offset] {
+                continue;
+            }
+
+            visited[offset] = true;
+
+            // 경계색을 만나면 중단
+            if page[offset] == border {
+                continue;
+            }
+
+            page[offset] = color;
+
+            stack.push((x + 1, y));
+            stack.push((x - 1, y));
+            stack.push((x, y + 1));
+            stack.push((x, y - 1));
+        }
+    }
+
+    pub fn pcopy(&mut self, source: usize, destination: usize) -> Result<(), String> {
+        if source >= self.pages.len() || destination >= self.pages.len() {
+            return Err("illegal screen page".into());
+        }
+
+        if source != destination {
+            self.pages[destination] = self.pages[source].clone();
+        }
+
+        Ok(())
+    }
+
+    pub fn get_sprite(&mut self, x1: i32, y1: i32, x2: i32, y2: i32) -> Result<Vec<i16>, String> {
+        let left = x1.min(x2);
+        let right = x1.max(x2);
+
+        let top = y1.min(y2);
+        let bottom = y1.max(y2);
+
+        if left < 0 || top < 0 || right >= (WIDTH as i32) || bottom >= (HEIGHT as i32) {
+            return Err("Illegal function call: GET out of bounds".into());
+        }
+
+        let width = (right - left + 1) as usize;
+        let height = (bottom - top + 1) as usize;
+
+        let row_bytes = (width + 1) / 2;
+        let mut bytes = Vec::with_capacity(4 + row_bytes * height + 1);
+
+        // 스프라이트 헤더
+        bytes.extend_from_slice(&((width * 4) as u16).to_le_bytes());
+        bytes.extend_from_slice(&(height as u16).to_le_bytes());
+
+        // 픽셀 데이터를 4bit씩 압축
+        for y in 0..height {
+            for byte_x in 0..row_bytes {
+                let x = byte_x * 2;
+
+                let high = self.point(left + (x as i32), top + (y as i32)) as u8;
+
+                let low = if x + 1 < width {
+                    self.point(left + (x as i32) + 1, top + (y as i32)) as u8
+                } else {
+                    0
+                };
+
+                bytes.push(((high & 0x0f) << 4) | (low & 0x0f));
+            }
+        }
+
+        // 16bit 단위 정렬
+        if bytes.len() % 2 != 0 {
+            bytes.push(0);
+        }
+
+        let words = bytes
+            .chunks_exact(2)
+            .map(|b| { i16::from_le_bytes([b[0], b[1]]) })
+            .collect();
+
+        self.last_point = (x2, y2);
+
+        Ok(words)
+    }
+
+    pub fn put_sprite(
+        &mut self,
+        x: i32,
+        y: i32,
+        words: &[i16],
+        mode: PutMode
+    ) -> Result<(), String> {
+        let (width, height, required) = sprite_layout(words)?;
+
+        if words.len() < required {
+            return Err("sprite array too small".into());
+        }
+
+        let row_bytes = (width + 1) / 2;
+
+        for sy in 0..height {
+            for sx in 0..width {
+                let dx = x + (sx as i32);
+                let dy = y + (sy as i32);
+
+                // 화면 밖은 클리핑
+                if dx < 0 || dy < 0 || dx >= (WIDTH as i32) || dy >= (HEIGHT as i32) {
+                    continue;
+                }
+
+                let byte_index = sy * row_bytes + sx / 2;
+                let word = words[2 + byte_index / 2] as u16;
+                let byte = if byte_index % 2 == 0 { word as u8 } else { (word >> 8) as u8 };
+                let src = if sx % 2 == 0 { byte >> 4 } else { byte & 0x0f };
+                let dst = self.point(dx, dy) as u8;
+                let color = mode.apply(dst, src);
+
+                self.pset(dx, dy, color);
+            }
+        }
+
+        self.last_point = (x, y);
 
         Ok(())
     }

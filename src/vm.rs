@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::io::IsTerminal;
 use crossterm::event::KeyEvent;
 use crate::value::{ Value, BasicType };
-use crate::graphics::{ Graphics, PAGE_COUNT };
+use crate::graphics::{ Graphics, PAGE_COUNT, PutMode, sprite_layout };
 
 struct BasicArray {
     lower_bound: usize,
@@ -986,8 +986,8 @@ impl Vm {
                 );
 
                 graphics.pset(x, y, color);
+                graphics.last_point = (x, y);
             }
-
             Point => {
                 let y = self.pop_graphics_int()?;
                 let x = self.pop_graphics_int()?;
@@ -997,6 +997,154 @@ impl Vm {
                 let color = graphics.point(x, y);
 
                 self.stack.push(Value::Number(color as f64));
+            }
+            Line => {
+                let flags = self.arg()?;
+
+                // 스타일
+                let mut style = if (flags & 16) != 0 {
+                    self.pop_graphics_int()? as u16
+                } else {
+                    0xffff
+                };
+
+                // 색상
+                let color = if (flags & 1) != 0 { Some(self.pop_color(15)? as u8) } else { None };
+
+                let y2 = self.pop_graphics_int()?;
+                let x2 = self.pop_graphics_int()?;
+
+                let start = if (flags & 8) != 0 {
+                    None
+                } else {
+                    let y1 = self.pop_graphics_int()?;
+                    let x1 = self.pop_graphics_int()?;
+
+                    Some((x1, y1))
+                };
+
+                let graphics = self.graphics
+                    .as_mut()
+                    .ok_or("illegal function call: graphics required")?;
+
+                let (x1, y1) = start.unwrap_or(graphics.last_point);
+
+                let color = color.unwrap_or(graphics.foreground);
+
+                if (flags & 4) != 0 {
+                    // BF
+                    graphics.rectangle(x1, y1, x2, y2, color, true, style);
+                } else if (flags & 2) != 0 {
+                    // B
+                    graphics.rectangle(x1, y1, x2, y2, color, false, style);
+                } else {
+                    // 일반 직선
+                    graphics.line(x1, y1, x2, y2, color, &mut style);
+                }
+            }
+            Circle => {
+                let has_color = self.arg()? != 0;
+
+                let color = if has_color { Some(self.pop_color(15)? as u8) } else { None };
+
+                let radius = self.pop_graphics_int()?;
+
+                if radius < 0 {
+                    return Err("Illegal function call".into());
+                }
+
+                let y = self.pop_graphics_int()?;
+                let x = self.pop_graphics_int()?;
+
+                let graphics = self.graphics
+                    .as_mut()
+                    .ok_or("illegal function call: graphics required")?;
+
+                let color = color.unwrap_or(graphics.foreground);
+
+                graphics.circle(x, y, radius, color);
+            }
+            Paint => {
+                let mask = self.arg()?;
+
+                let border = if (mask & 2) != 0 { Some(self.pop_color(15)? as u8) } else { None };
+
+                let color = if (mask & 1) != 0 { Some(self.pop_color(15)? as u8) } else { None };
+
+                let y = self.pop_graphics_int()?;
+                let x = self.pop_graphics_int()?;
+
+                let graphics = self.graphics
+                    .as_mut()
+                    .ok_or("illegal function call: graphics required")?;
+
+                let color = color.unwrap_or(graphics.foreground);
+
+                let border = border.unwrap_or(color);
+
+                graphics.paint(x, y, color, border);
+            }
+            Pcopy => {
+                let destination = self.pop_graphics_int()?;
+                let source = self.pop_graphics_int()?;
+
+                if source < 0 || destination < 0 {
+                    return Err("illegal screen page".into());
+                }
+
+                let graphics = self.graphics
+                    .as_mut()
+                    .ok_or("illegal function call: graphics required")?;
+
+                graphics.pcopy(source as usize, destination as usize)?;
+            }
+            GetSprite => {
+                let operand = self.arg()?;
+
+                let (slot, offset) = self.sprite_address(operand)?;
+
+                // 스택에서 좌표를 역순으로 꺼냄
+                let y2 = self.pop_graphics_int()?;
+                let x2 = self.pop_graphics_int()?;
+
+                let y1 = self.pop_graphics_int()?;
+                let x1 = self.pop_graphics_int()?;
+
+                let graphics = self.graphics
+                    .as_mut()
+                    .ok_or("illegal function call: graphics required")?;
+
+                let words = graphics.get_sprite(x1, y1, x2, y2)?;
+
+                let array = self.arrays
+                    .get_mut(slot)
+                    .and_then(Option::as_mut)
+                    .ok_or("array not dimensioned")?;
+
+                let end = offset.checked_add(words.len()).ok_or("sprite array too small")?;
+
+                let destination = array.values
+                    .get_mut(offset..end)
+                    .ok_or("sprite array too small")?;
+
+                // 기존 BASIC 배열에 저장
+                for (value, word) in destination.iter_mut().zip(words) {
+                    *value = Value::Number(word as f64);
+                }
+            }
+            PutSprite => {
+                let operand = self.arg()?;
+
+                let mode = PutMode::decode(operand & 7)?;
+                let (slot, offset) = self.sprite_address(operand)?;
+                let y = self.pop_graphics_int()?;
+                let x = self.pop_graphics_int()?;
+                let words = self.read_sprite_words(slot, offset)?;
+                let graphics = self.graphics
+                    .as_mut()
+                    .ok_or("illegal function call: graphics required")?;
+
+                graphics.put_sprite(x, y, &words, mode)?;
             }
             Stop => {
                 return Ok(VmStatus::Stopped);
@@ -1737,6 +1885,61 @@ impl Vm {
         self.screen_row = 1;
 
         Ok(())
+    }
+
+    fn sprite_address(&mut self, operand: usize) -> Result<(usize, usize), String> {
+        let slot = operand >> 4;
+
+        let indexed = (operand & 8) != 0;
+
+        let indices = if indexed { Some(self.pop_array_indices()?) } else { None };
+
+        let name = self.chunk.arrays.get(slot).ok_or("invalid array slot")?;
+
+        // 문자열 배열은 사용 불가
+        if BasicType::stored(name) == BasicType::Text {
+            return Err("Type mismatch".into());
+        }
+
+        let array = self.arrays.get(slot).and_then(Option::as_ref).ok_or("array not dimensioned")?;
+
+        let offset = if let Some(indices) = indices { array.offset(&indices)? } else { 0 };
+
+        Ok((slot, offset))
+    }
+
+    fn sprite_word(value: &Value) -> Result<i16, String> {
+        match value {
+            Value::Number(n) if
+                n.is_finite() &&
+                n.fract() == 0.0 &&
+                (-32768.0..=32767.0).contains(n)
+            => {
+                Ok(*n as i16)
+            }
+
+            _ => { Err("invalid sprite array data".into()) }
+        }
+    }
+
+    fn read_sprite_words(&self, slot: usize, offset: usize) -> Result<Vec<i16>, String> {
+        let array = self.arrays.get(slot).and_then(Option::as_ref).ok_or("array not dimensioned")?;
+
+        let values = array.values.get(offset..).ok_or("subscript out of range")?;
+
+        if values.len() < 2 {
+            return Err("sprite array too small".into());
+        }
+
+        let header = [Self::sprite_word(&values[0])?, Self::sprite_word(&values[1])?];
+
+        let (_, _, required) = sprite_layout(&header)?;
+
+        if values.len() < required {
+            return Err("sprite array too small".into());
+        }
+
+        values[..required].iter().map(Self::sprite_word).collect()
     }
 }
 

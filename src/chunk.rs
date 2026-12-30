@@ -83,13 +83,19 @@ pub enum Op {
     Pset,
     Preset,
     Point,
+    Line,
+    Circle,
+    Paint,
+    Pcopy,
+    GetSprite,
+    PutSprite,
 }
 
 impl Op {
     pub fn decode(byte: u8) -> Result<Self, String> {
         use Op::*;
 
-        const OPS: [Op; 80] = [
+        const OPS: [Op; 86] = [
             Constant,
             GetGlobal,
             SetGlobal,
@@ -170,6 +176,12 @@ impl Op {
             Pset,
             Preset,
             Point,
+            Line,
+            Circle,
+            Paint,
+            Pcopy,
+            GetSprite,
+            PutSprite,
         ];
 
         OPS.into_iter()
@@ -207,7 +219,12 @@ impl Op {
                 Self::GetLocal |
                 Self::Screen |
                 Self::Pset |
-                Self::Preset
+                Self::Preset |
+                Self::Line |
+                Self::Circle |
+                Self::Paint |
+                Self::GetSprite |
+                Self::PutSprite
         )
     }
 }

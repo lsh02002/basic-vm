@@ -1322,6 +1322,12 @@ impl Compiler {
             Screen => self.screen_statement()?,
             Pset => self.pixel_statement(Op::Pset)?,
             Preset => self.pixel_statement(Op::Preset)?,
+            Line => self.line_statement()?,
+            Circle => self.circle_statement()?,
+            Paint => self.paint_statement()?,
+            Pcopy => self.pcopy_statement()?,
+            Get => self.get_sprite_statement()?,
+            Put => self.put_sprite_statement()?,
             Stop => self.emit(Op::Stop),
             Cls => self.emit(Op::Cls),
             Tron => self.emit(Op::Tron),
@@ -1696,6 +1702,204 @@ impl Compiler {
         }
 
         self.emit_arg(op, has_color);
+
+        Ok(())
+    }
+
+    fn line_statement(&mut self) -> Result<(), String> {
+        let mut flags = 0u32;
+
+        // 시작점 생략 여부
+        if self.peek() == &Token::Minus {
+            flags |= 8;
+        } else {
+            self.graphics_xy()?;
+        }
+
+        self.expect(Token::Minus)?;
+        self.graphics_xy()?;
+
+        // 색상
+        if self.peek() == &Token::Comma {
+            self.advance();
+
+            if !self.at_statement_end() && self.peek() != &Token::Comma {
+                self.expression(1)?;
+
+                flags |= 1;
+            }
+
+            // B 또는 BF
+            if self.peek() == &Token::Comma {
+                self.advance();
+
+                if !self.at_statement_end() && self.peek() != &Token::Comma {
+                    match self.advance() {
+                        Token::Ident(name) if name == "B" => {
+                            flags |= 2;
+                        }
+
+                        Token::Ident(name) if name == "BF" => {
+                            flags |= 4;
+                        }
+
+                        other => {
+                            return Err(format!("expected B or BF, got {other:?}"));
+                        }
+                    }
+                }
+
+                // 스타일 마스크
+                if self.peek() == &Token::Comma {
+                    self.advance();
+
+                    if (flags & 4) != 0 {
+                        return Err("BF cannot use line style".into());
+                    }
+
+                    self.expression(1)?;
+
+                    flags |= 16;
+                }
+            }
+        }
+
+        self.emit_arg(Op::Line, flags);
+
+        Ok(())
+    }
+
+    fn circle_statement(&mut self) -> Result<(), String> {
+        self.graphics_xy()?;
+        self.expect(Token::Comma)?;
+        // 반지름
+        self.expression(1)?;
+
+        let mut has_color = 0;
+
+        if self.peek() == &Token::Comma {
+            self.advance();
+
+            self.expression(1)?;
+
+            has_color = 1;
+        }
+
+        self.emit_arg(Op::Circle, has_color);
+
+        Ok(())
+    }
+
+    fn paint_statement(&mut self) -> Result<(), String> {
+        self.graphics_xy()?;
+
+        let mut mask = 0u32;
+
+        for index in 0..2 {
+            if self.peek() != &Token::Comma {
+                break;
+            }
+
+            self.advance();
+
+            if self.at_statement_end() {
+                break;
+            }
+
+            if self.peek() != &Token::Comma {
+                self.expression(1)?;
+
+                mask |= 1 << index;
+            }
+        }
+
+        self.emit_arg(Op::Paint, mask);
+
+        Ok(())
+    }
+
+    fn pcopy_statement(&mut self) -> Result<(), String> {
+        // 원본 페이지
+        self.expression(1)?;
+        self.expect(Token::Comma)?;
+        // 대상 페이지
+        self.expression(1)?;
+        self.emit(Op::Pcopy);
+
+        Ok(())
+    }
+
+    fn sprite_array(&mut self) -> Result<u32, String> {
+        let name = match self.advance() {
+            Token::Ident(name) => name,
+
+            other => {
+                return Err(format!("expected sprite array, got {other:?}"));
+            }
+        };
+
+        let slot = self.array_slot(name)?;
+
+        if slot > 0x0fff_ffff {
+            return Err("too many arrays".into());
+        }
+
+        let indexed = if self.peek() == &Token::LParen {
+            self.array_args()?;
+
+            true
+        } else {
+            false
+        };
+
+        let operand = (slot << 4) | (if indexed { 8 } else { 0 });
+
+        Ok(operand)
+    }
+
+    fn get_sprite_statement(&mut self) -> Result<(), String> {
+        self.graphics_xy()?;
+
+        self.expect(Token::Minus)?;
+
+        self.graphics_xy()?;
+
+        self.expect(Token::Comma)?;
+
+        let operand = self.sprite_array()?;
+
+        self.emit_arg(Op::GetSprite, operand);
+
+        Ok(())
+    }
+
+    fn put_sprite_statement(&mut self) -> Result<(), String> {
+        self.graphics_xy()?;
+
+        self.expect(Token::Comma)?;
+
+        let operand = self.sprite_array()?;
+
+        // 기본값 XOR
+        let mut mode = 4u32;
+
+        if self.peek() == &Token::Comma {
+            self.advance();
+
+            mode = match self.advance() {
+                Token::Pset => 0,
+                Token::Preset => 1,
+                Token::And => 2,
+                Token::Or => 3,
+                Token::Xor => 4,
+
+                other => {
+                    return Err(format!("invalid PUT mode: {other:?}"));
+                }
+            };
+        }
+
+        self.emit_arg(Op::PutSprite, operand | mode);
 
         Ok(())
     }

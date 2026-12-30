@@ -77,6 +77,12 @@ pub enum Token {
     Pset,
     Preset,
     Point,
+    Line,
+    Circle,
+    Paint,
+    Pcopy,
+    Get,
+    Put,
 }
 
 pub fn scan(source: &str) -> Result<Vec<Token>, String> {
@@ -143,23 +149,17 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
 
                 let begin = i;
 
-                while i < s.len()
-                    && (s[i] as char).is_digit(radix)
-                {
+                while i < s.len() && (s[i] as char).is_digit(radix) {
                     i += 1;
                 }
 
                 if begin == i {
-                    return Err(format!(
-                        "expected numeric literal at column {}",
-                        start + 1
-                    ));
+                    return Err(format!("expected numeric literal at column {}", start + 1));
                 }
 
-                let value = u16::from_str_radix(
-                    &source[begin..i],
-                    radix,
-                ).map_err(|_| "numeric literal overflow")?;
+                let value = u16
+                    ::from_str_radix(&source[begin..i], radix)
+                    .map_err(|_| "numeric literal overflow")?;
 
                 // 16비트 부호 있는 정수로 변환
                 Number(value as i16 as f64)
@@ -186,10 +186,7 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                 while i < s.len() && (s[i].is_ascii_alphanumeric() || s[i] == b'_') {
                     i += 1;
                 }
-                if matches!(
-                    s.get(i),
-                    Some(b'$' | b'%' | b'!' | b'#')
-                ) {
+                if matches!(s.get(i), Some(b'$' | b'%' | b'!' | b'#')) {
                     i += 1;
                 }
                 let word = source[start..i].to_ascii_uppercase();
@@ -253,6 +250,12 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                     "PSET" => Pset,
                     "PRESET" => Preset,
                     "POINT" => Point,
+                    "LINE" => Line,
+                    "CIRCLE" => Circle,
+                    "PAINT" => Paint,
+                    "PCOPY" => Pcopy,
+                    "GET" => Get,
+                    "PUT" => Put,
                     _ => Ident(word),
                 }
             }

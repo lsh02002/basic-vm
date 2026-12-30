@@ -98,20 +98,26 @@ impl Compiler {
     fn address(&self) -> Result<u32, String> {
         u32::try_from(self.chunk.code.len()).map_err(|_| "program too large".into())
     }
+
     fn emit(&mut self, op: Op) { self.chunk.emit(op, self.line); }
+
     fn emit_arg(&mut self, op: Op, arg: u32) -> usize {
         self.chunk.emit_arg(op, arg, self.line)
     }
+
     fn peek(&self) -> &Token { &self.tokens[self.pos] }
+
     fn advance(&mut self) -> Token {
         let token = self.peek().clone();
         if token != Token::Eof { self.pos += 1; }
         token
     }
+
     fn expect(&mut self, wanted: Token) -> Result<(), String> {
         let got = self.advance();
         if got == wanted { Ok(()) } else { Err(format!("expected {wanted:?}, got {got:?}")) }
     }
+
     fn global(&mut self, name: String) -> Result<u32, String> {
         if let Some(index) = self.globals.get(&name) { return Ok(*index); }
         let index = u32::try_from(self.chunk.globals.len()).map_err(|_| "too many globals")?;
@@ -119,21 +125,47 @@ impl Compiler {
         self.globals.insert(name, index);
         Ok(index)
     }
+
     fn target(&mut self) -> Result<u32, String> {
         match self.advance() {
             Token::Number(n) if n.fract() == 0.0 && n >= 0.0 && n <= u32::MAX as f64 => Ok(n as u32),
             other => Err(format!("expected integer line number, got {other:?}")),
         }
     }
+
     fn jump_to_line(&mut self, target: u32) {
         let operand = self.emit_arg(Op::Jump, 0);
         self.fixups.push(Fixup { operand, target, line: self.line });
     }
-    fn assignment(&mut self, name: String) -> Result<(), String> {
+
+    fn lvalue(
+        &mut self,
+        name: String,
+    ) -> Result<(Op, u32), String> {
+        if self.peek() == &Token::LParen {
+            let slot = self.array_slot(name)?;
+
+            self.array_args()?;
+
+            Ok((Op::SetArray, slot))
+        } else {
+            let slot = self.global(name)?;
+
+            Ok((Op::SetGlobal, slot))
+        }
+    }
+
+    fn assignment(
+        &mut self,
+        name: String,
+    ) -> Result<(), String> {
+        let (op, slot) = self.lvalue(name)?;
+
         self.expect(Token::Eq)?;
         self.expression(1)?;
-        let slot = self.global(name)?;
-        self.emit_arg(Op::SetGlobal, slot);
+
+        self.emit_arg(op, slot);
+
         Ok(())
     }
 
@@ -575,10 +607,88 @@ impl Compiler {
                 ),
             };
 
-            let slot = self.global(name)?;
+            let (store, slot) = self.lvalue(name)?;
 
             self.emit(Op::ReadData);
-            self.emit_arg(Op::SetGlobal, slot);
+            self.emit_arg(store, slot);
+
+            if self.peek() != &Token::Comma {
+                break;
+            }
+
+            self.advance();
+        }
+
+        Ok(())
+    }
+
+    fn array_slot(
+        &mut self,
+        name: String,
+    ) -> Result<u32, String> {
+        if let Some(index) = self.chunk.arrays
+            .iter()
+            .position(|n| n == &name)
+        {
+            return Ok(index as u32);
+        }
+
+        let index = u32::try_from(
+            self.chunk.arrays.len()
+        ).map_err(|_| "too many arrays")?;
+
+        self.chunk.arrays.push(name);
+
+        Ok(index)
+    }
+
+    fn array_args(&mut self) -> Result<(), String> {
+        self.expect(Token::LParen)?;
+
+        let mut count = 0;
+
+        loop {
+            self.expression(1)?;
+
+            count += 1;
+
+            if count > 8 {
+                return Err(
+                    "too many array dimensions".into()
+                );
+            }
+
+            if self.peek() != &Token::Comma {
+                break;
+            }
+
+            self.advance();
+        }
+
+        self.expect(Token::RParen)?;
+
+        // 스택에 차원 개수 저장
+        let index = self.chunk.constant(count as f64)?;
+
+        self.emit_arg(Op::Constant, index);
+
+        Ok(())
+    }
+
+    fn dim_statement(&mut self) -> Result<(), String> {
+        loop {
+            let name = match self.advance() {
+                Token::Ident(name) => name,
+
+                _ => return Err(
+                    "expected array name".into()
+                ),
+            };
+
+            let slot = self.array_slot(name)?;
+
+            self.array_args()?;
+            self.emit_arg(Op::DimArray, slot);
 
             if self.peek() != &Token::Comma {
                 break;
@@ -621,6 +731,7 @@ impl Compiler {
             Swap => self.swap_statement()?,
             Data => self.data_statement()?,
             Read => self.read_statement()?,
+            Dim => self.dim_statement()?,
             Input => {
                 let mut show_question = true;
 
@@ -654,7 +765,7 @@ impl Compiler {
                 };
 
                 let is_string = name.ends_with('$');
-                let slot = self.global(name)?;
+                let (store, slot) = self.lvalue(name)?;
 
                 let op = match (is_string, show_question) {
                     (false, true)  => Op::Input,
@@ -664,7 +775,7 @@ impl Compiler {
                 };
 
                 self.emit(op);
-                self.emit_arg(Op::SetGlobal, slot);
+                self.emit_arg(store, slot);
             }
             InkeyString => {
                 self.emit(Op::InkeyString);
@@ -689,8 +800,14 @@ impl Compiler {
                 self.emit_arg(Op::Constant, index);
             }
             Ident(name) => {
-                let index = self.global(name)?;
-                self.emit_arg(Op::GetGlobal, index);
+                if self.peek() == &LParen {
+                    let slot = self.array_slot(name)?;
+                    self.array_args()?;
+                    self.emit_arg(Op::GetArray, slot);
+                } else {
+                    let slot = self.global(name)?;
+                    self.emit_arg(Op::GetGlobal, slot);
+                }
             }
             StringLit(value) => {
                 let index = self.chunk.string_constant(value)?;

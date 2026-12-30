@@ -13,6 +13,11 @@ use crossterm::{
     },
 };
 
+struct BasicArray {
+    dimensions: Vec<usize>,
+    values: Vec<Value>,
+}
+
 pub struct Vm {
     chunk: Chunk,
     ip: usize,
@@ -22,6 +27,7 @@ pub struct Vm {
     trace_enabled: bool,
     raw_mode: bool,
     data_ptr: usize,
+    arrays: Vec<Option<BasicArray>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +40,35 @@ pub enum VmStatus {
 impl Drop for Vm {
     fn drop(&mut self) {
         let _ = self.leave_raw_mode();
+    }
+}
+
+impl BasicArray {
+    fn offset(
+        &self,
+        indices: &[usize],
+    ) -> Result<usize, String> {
+        if indices.len() != self.dimensions.len() {
+            return Err(
+                "wrong number of subscripts".into()
+            );
+        }
+
+        let mut offset = 0;
+
+        for (&index, &size) in indices.iter()
+            .zip(self.dimensions.iter())
+        {
+            if index >= size {
+                return Err(
+                    "subscript out of range".into()
+                );
+            }
+
+            offset = offset * size + index;
+        }
+
+        Ok(offset)
     }
 }
 
@@ -56,6 +91,9 @@ impl Vm {
             trace_enabled: false,
             raw_mode: false,
             data_ptr: 0,
+            arrays: (0..chunk.arrays.len())
+                .map(|_| None)
+                .collect(),
         }
     }
 
@@ -592,6 +630,90 @@ impl Vm {
 
                 self.stack.push(Value::Text(value));
             }
+            DimArray => {
+                let slot = self.arg()?;
+                let bounds = self.pop_array_indices()?;
+
+                let dimensions: Vec<usize> = bounds
+                    .iter()
+                    .map(|&n| n + 1)
+                    .collect();
+
+                let mut total = 1usize;
+
+                for &size in &dimensions {
+                    total = total.checked_mul(size)
+                        .ok_or("array too large")?;
+
+                    if total > 1_000_000 {
+                        return Err("array too large".into());
+                    }
+                }
+
+                let name = self.chunk.arrays
+                    .get(slot)
+                    .ok_or("invalid array slot")?;
+
+                let default = if name.ends_with('$') {
+                    Value::Text(String::new())
+                } else {
+                    Value::Number(0.0)
+                };
+
+                let array = self.arrays
+                    .get_mut(slot)
+                    .ok_or("invalid array slot")?;
+
+                if array.is_some() {
+                    return Err("duplicate DIM".into());
+                }
+
+                *array = Some(BasicArray {
+                    dimensions,
+                    values: vec![default; total],
+                });
+            }
+            GetArray => {
+                let slot = self.arg()?;
+                let indices = self.pop_array_indices()?;
+
+                let array = self.arrays
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    .ok_or("array not dimensioned")?;
+
+                let offset = array.offset(&indices)?;
+
+                let value = array.values[offset].clone();
+
+                self.stack.push(value);
+            }
+            SetArray => {
+                let slot = self.arg()?;
+
+                let value = self.pop()?;
+                let indices = self.pop_array_indices()?;
+
+                let name = self.chunk.arrays
+                    .get(slot)
+                    .ok_or("invalid array slot")?;
+
+                let expects_string = name.ends_with('$');
+                let is_string = matches!(&value, Value::Text(_));
+
+                if expects_string != is_string {
+                    return Err("array type mismatch".into());
+                }
+
+                let array = self.arrays
+                    .get_mut(slot)
+                    .and_then(Option::as_mut)
+                    .ok_or("array not dimensioned")?;
+
+                let offset = array.offset(&indices)?;
+
+                array.values[offset] = value;
+            }
             Stop => return Ok(VmStatus::Stopped),
             Halt => return Ok(VmStatus::Halted),
             op @ (Add | Sub | Mul | Div |
@@ -847,6 +969,40 @@ impl Vm {
         }
 
         Ok(result)
+    }
+
+    fn pop_array_indices(
+        &mut self,
+    ) -> Result<Vec<usize>, String> {
+        let rank = self.pop_number()?;
+
+        if !rank.is_finite()
+            || rank.fract() != 0.0
+            || !(1.0..=8.0).contains(&rank)
+        {
+            return Err("invalid array rank".into());
+        }
+
+        let mut indices = Vec::new();
+
+        for _ in 0..rank as usize {
+            let n = self.pop_number()?;
+
+            if !n.is_finite()
+                || n.fract() != 0.0
+                || !(0.0..=1000000.0).contains(&n)
+            {
+                return Err(
+                    "invalid array subscript".into()
+                );
+            }
+
+            indices.push(n as usize);
+        }
+
+        indices.reverse();
+
+        Ok(indices)
     }
 }
 

@@ -369,3 +369,37 @@ fn swap_string() {
 fn swap_type_mismatch() {
     assert!(compile("10 SWAP A, B$").is_err());
 }
+
+#[test]
+fn read_data_numbers() {
+    assert_eq!(
+        output(
+            "10 READ A, B\n\
+             20 PRINT A + B\n\
+             30 DATA 10, 20"
+        ),
+        "30\n"
+    );
+}
+
+#[test]
+fn read_data_strings() {
+    assert_eq!(
+        output(
+            "10 READ A$\n\
+             20 PRINT A$\n\
+             30 DATA \"HELLO\""
+        ),
+        "HELLO\n"
+    );
+}
+
+#[test]
+fn out_of_data() {
+    let error = interpret(
+        "10 READ A, B\n20 DATA 100",
+        &mut Vec::new()
+    ).unwrap_err();
+
+    assert!(error.contains("Out of DATA"));
+}

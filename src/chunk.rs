@@ -18,13 +18,16 @@ pub enum Op {
     InkeyString,
     InputDollar,
     ReadData,
+    DimArray,
+    GetArray,
+    SetArray,
 }
 
 impl Op {
     pub fn decode(byte: u8) -> Result<Self, String> {
         use Op::*;
 
-        const OPS: [Op; 41] = [
+        const OPS: [Op; 44] = [
             Constant, GetGlobal, SetGlobal,
             Add, Sub, Mul, Div, Neg,
             Eq, Ne, Lt, Le, Gt, Ge,
@@ -39,6 +42,9 @@ impl Op {
             InkeyString,
             InputDollar,
             ReadData,
+            DimArray,
+            GetArray,
+            SetArray,
         ];
 
         OPS.into_iter()
@@ -58,6 +64,9 @@ impl Op {
                 | Self::StringConstant
                 | Self::Locate
                 | Self::Color
+                | Self::DimArray
+                | Self::GetArray
+                | Self::SetArray
         )
     }
 }
@@ -72,6 +81,7 @@ pub struct Chunk {
     pub lines: Vec<u32>,
     pub source_lines: Vec<(u32, String)>,
     pub data: Vec<Value>,
+    pub arrays: Vec<String>,
 }
 
 impl Chunk {

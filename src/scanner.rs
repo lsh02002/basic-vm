@@ -13,6 +13,7 @@ pub enum Token {
     InputDollar,
     Read,
     Data,
+    Dim,
 }
 
 pub fn scan(source: &str) -> Result<Vec<Token>, String> {
@@ -71,6 +72,7 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                     "INPUT$" => InputDollar,
                     "READ" => Read,
                     "DATA" => Data,
+                    "DIM" => Dim,
                     "GOTO" => Goto, "END" => End, _ => Ident(word),                    
                 }
             }

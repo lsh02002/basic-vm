@@ -22,6 +22,10 @@ pub const FUNCTIONS: &[(&str, usize, usize)] = &[
     ("ERR", 0, 0),
     ("ERL", 0, 0),
     ("FRE", 1, 1),
+
+    ("EOF", 1, 1),
+    ("LOF", 1, 1),
+    ("LOC", 1, 1),
 ];
 
 pub fn lookup(name: &str) -> Option<usize> {
@@ -106,6 +110,33 @@ pub fn error_code(message: &str) -> u32 {
     // ERROR 문으로 발생시킨 사용자 정의 오류
     if let Some(code) = msg.strip_prefix("basic error ") {
         return code.parse::<u32>().unwrap_or(255);
+    }
+    if msg.contains("bad file number") {
+        return 52;
+    }
+    if msg.contains("file not found") {
+        return 53;
+    }
+    if msg.contains("bad file mode") {
+        return 54;
+    }
+    if msg.contains("file already open") {
+        return 55;
+    }
+    if msg.contains("device i/o error") {
+        return 57;
+    }
+    if msg.contains("file already exists") {
+        return 58;
+    }
+    if msg.contains("input past end") {
+        return 62;
+    }
+    if msg.contains("bad file name") {
+        return 64;
+    }
+    if msg.contains("permission denied") {
+        return 70;
     }
 
     if msg.contains("return without gosub") {

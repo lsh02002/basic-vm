@@ -73,17 +73,7 @@ pub fn compile(source: &str) -> Result<Chunk, String> {
         compiler.chunk.patch(fix.operand, address);
     }
 
-    for (line, targets) in &mut compiler.chunk.on_tables {
-        for target in targets {
-            let address = compiler.labels
-                .get(target)
-                .copied()
-                .ok_or_else(|| { format!("line {}: undefined target {}", line, target) })?;
-
-            *target = address;
-        }
-    }
-
+    compiler.chunk.line_addresses = compiler.labels.clone();
     compiler.chunk.statements.sort_by_key(|s| s.start);
 
     for fix in &compiler.restore_fixups {
@@ -418,6 +408,10 @@ impl Compiler {
 
     fn print_statement(&mut self) -> Result<(), String> {
         use Token::*;
+
+        if self.peek() == &Token::Hash {
+            return self.file_print_statement(false);
+        }
 
         // 단독 PRINT는 빈 줄 출력
         if self.at_statement_end() {
@@ -1263,6 +1257,8 @@ impl Compiler {
             Key => self.key_statement()?,
             Option => self.option_statement()?,
             Def => self.def_fn_statement()?,
+            Window => self.window_statement()?,
+            View => self.view_statement()?,
             DefInt => {
                 self.def_type_statement(BasicType::Integer)?;
             }
@@ -1277,6 +1273,10 @@ impl Compiler {
             }
             Input => {
                 let mut show_question = true;
+
+                if self.peek() == &Token::Hash {
+                    return self.file_input_statement(false);
+                }
 
                 // 안내 문자열이 있는 경우
                 if let StringLit(prompt) = self.peek().clone() {
@@ -1342,16 +1342,49 @@ impl Compiler {
                 self.emit(Op::Width);
             }
             Palette => self.palette_statement()?,
-            Window | View => {
-                // 인자 없는 기본 좌표계 문법 지원
-                if !self.at_statement_end() {
-                    return Err("custom WINDOW/VIEW not implemented".into());
-                }
+            Draw => {
+                self.expression(1)?;
+                self.emit(Op::Draw);
             }
             Screen => self.screen_statement()?,
             Pset => self.pixel_statement(Op::Pset)?,
             Preset => self.pixel_statement(Op::Preset)?,
-            Line => self.line_statement()?,
+            Line => {
+                if self.peek() == &Token::Input {
+                    self.advance();
+                    self.file_input_statement(true)?;
+                } else {
+                    self.line_statement()?;
+                }
+            }
+            Open => self.open_statement()?,
+            Close => self.close_statement()?,
+            Write => self.file_print_statement(true)?,
+            Kill => {
+                self.expression(1)?;
+
+                self.emit(Op::KillFile);
+            }
+            Name => {
+                self.expression(1)?;
+
+                self.expect(Token::As)?;
+
+                self.expression(1)?;
+
+                self.emit(Op::RenameFile);
+            }
+            Files => {
+                if self.at_statement_end() {
+                    let index = self.chunk.string_constant("*".to_string())?;
+
+                    self.emit_arg(Op::StringConstant, index);
+                } else {
+                    self.expression(1)?;
+                }
+
+                self.emit(Op::FilesList);
+            }
             Circle => self.circle_statement()?,
             Paint => self.paint_statement()?,
             Pcopy => self.pcopy_statement()?,
@@ -1454,8 +1487,23 @@ impl Compiler {
                 self.expect(RParen)?;
             }
             Point => {
-                self.graphics_xy()?;
-                self.emit(Op::Point);
+                self.expect(Token::LParen)?;
+                self.expression(1)?;
+
+                if self.peek() == &Token::Comma {
+                    self.advance();
+                    self.expression(1)?;
+                    self.expect(Token::RParen)?;
+                    self.emit_arg(Op::MapCoord, 0);
+                    self.emit(Op::Point);
+                } else {
+                    self.expect(Token::RParen)?;
+                    self.emit(Op::PointCoord);
+                }
+            }
+            Screen => {
+                self.raw_xy()?;
+                self.emit(Op::ScreenChar);
             }
             other => {
                 return Err(format!("expected expression, got {other:?}"));
@@ -1707,12 +1755,35 @@ impl Compiler {
         Ok(())
     }
 
-    fn graphics_xy(&mut self) -> Result<(), String> {
+    fn raw_xy(&mut self) -> Result<(), String> {
         self.expect(Token::LParen)?;
         self.expression(1)?;
         self.expect(Token::Comma)?;
         self.expression(1)?;
         self.expect(Token::RParen)?;
+
+        Ok(())
+    }
+
+    fn graphics_xy(&mut self) -> Result<(), String> {
+        self.graphics_xy_from(false)
+    }
+
+    fn graphics_xy_from(&mut self, previous: bool) -> Result<(), String> {
+        let mut flags = 0u32;
+
+        if self.peek() == &Token::Step {
+            self.advance();
+
+            flags |= 1;
+        }
+
+        if previous {
+            flags |= 2;
+        }
+
+        self.raw_xy()?;
+        self.emit_arg(Op::MapCoord, flags);
 
         Ok(())
     }
@@ -1746,7 +1817,7 @@ impl Compiler {
         }
 
         self.expect(Token::Minus)?;
-        self.graphics_xy()?;
+        self.graphics_xy_from((flags & 8) == 0)?;
 
         // 색상
         if self.peek() == &Token::Comma {
@@ -1801,20 +1872,30 @@ impl Compiler {
     fn circle_statement(&mut self) -> Result<(), String> {
         self.graphics_xy()?;
         self.expect(Token::Comma)?;
-        // 반지름
         self.expression(1)?;
 
-        let mut has_color = 0;
+        let mut mask = 0u32;
 
-        if self.peek() == &Token::Comma {
+        // color, start, end, aspect
+        for index in 0..4 {
+            if self.peek() != &Token::Comma {
+                break;
+            }
+
             self.advance();
 
-            self.expression(1)?;
+            if self.at_statement_end() {
+                break;
+            }
 
-            has_color = 1;
+            if self.peek() != &Token::Comma {
+                self.expression(1)?;
+
+                mask |= 1 << index;
+            }
         }
 
-        self.emit_arg(Op::Circle, has_color);
+        self.emit_arg(Op::Circle, mask);
 
         Ok(())
     }
@@ -1888,11 +1969,8 @@ impl Compiler {
 
     fn get_sprite_statement(&mut self) -> Result<(), String> {
         self.graphics_xy()?;
-
         self.expect(Token::Minus)?;
-
-        self.graphics_xy()?;
-
+        self.graphics_xy_from(true)?;
         self.expect(Token::Comma)?;
 
         let operand = self.sprite_array()?;
@@ -1944,6 +2022,291 @@ impl Compiler {
         self.expect(Token::Comma)?;
         self.expression(1)?;
         self.emit_arg(Op::Palette, 1);
+
+        Ok(())
+    }
+
+    fn view_statement(&mut self) -> Result<(), String> {
+        if self.at_statement_end() {
+            self.emit_arg(Op::SetView, 0);
+
+            return Ok(());
+        }
+
+        let mut flags = 1u32;
+
+        if self.peek() == &Token::Screen {
+            self.advance();
+
+            flags |= 2;
+        }
+
+        self.raw_xy()?;
+        self.expect(Token::Minus)?;
+        self.raw_xy()?;
+
+        for index in 0..2 {
+            if self.peek() != &Token::Comma {
+                break;
+            }
+
+            self.advance();
+
+            if self.at_statement_end() {
+                break;
+            }
+
+            if self.peek() != &Token::Comma {
+                self.expression(1)?;
+
+                flags |= 1 << (index + 2);
+            }
+        }
+
+        self.emit_arg(Op::SetView, flags);
+
+        Ok(())
+    }
+
+    fn window_statement(&mut self) -> Result<(), String> {
+        if self.at_statement_end() {
+            self.emit_arg(Op::SetWindow, 0);
+
+            return Ok(());
+        }
+
+        let mut flags = 1u32;
+
+        if self.peek() == &Token::Screen {
+            self.advance();
+
+            flags |= 2;
+        }
+
+        self.raw_xy()?;
+        self.expect(Token::Minus)?;
+        self.raw_xy()?;
+        self.emit_arg(Op::SetWindow, flags);
+
+        Ok(())
+    }
+
+    fn open_statement(&mut self) -> Result<(), String> {
+        self.expression(1)?;
+
+        // 예전 방식: OPEN "I", #1, "DATA.TXT"
+        if self.peek() == &Token::Comma {
+            self.advance();
+
+            if self.peek() == &Token::Hash {
+                self.advance();
+            }
+
+            self.expression(1)?;
+
+            self.expect(Token::Comma)?;
+
+            self.expression(1)?;
+
+            self.emit_arg(Op::OpenFile, 3);
+
+            return Ok(());
+        }
+
+        // OPEN "DATA.TXT" FOR INPUT AS #1
+        self.expect(Token::For)?;
+
+        let mode = match self.advance() {
+            Token::Input => 0,
+            Token::Output => 1,
+            Token::Append => 2,
+
+            other => {
+                return Err(format!("invalid OPEN mode: {other:?}"));
+            }
+        };
+
+        self.expect(Token::As)?;
+
+        if self.peek() == &Token::Hash {
+            self.advance();
+        }
+
+        self.expression(1)?;
+
+        self.emit_arg(Op::OpenFile, mode);
+
+        Ok(())
+    }
+
+    fn close_statement(&mut self) -> Result<(), String> {
+        if self.at_statement_end() {
+            self.emit(Op::CloseAll);
+
+            return Ok(());
+        }
+
+        loop {
+            if self.peek() == &Token::Hash {
+                self.advance();
+            }
+
+            self.expression(1)?;
+
+            self.emit(Op::CloseFile);
+
+            if self.peek() != &Token::Comma {
+                break;
+            }
+
+            self.advance();
+        }
+
+        Ok(())
+    }
+
+    fn file_print_statement(&mut self, csv: bool) -> Result<(), String> {
+        self.expect(Token::Hash)?;
+
+        // 파일 번호
+        self.expression(1)?;
+
+        if self.at_statement_end() {
+            self.emit_arg(Op::FileFinish, 1);
+
+            return Ok(());
+        }
+
+        self.expect(Token::Comma)?;
+
+        if self.at_statement_end() {
+            self.emit_arg(Op::FileFinish, 1);
+
+            return Ok(());
+        }
+
+        loop {
+            if !csv && matches!(self.peek(), Token::Tab | Token::Spc) {
+                let token = self.advance();
+
+                self.expect(Token::LParen)?;
+
+                self.expression(1)?;
+
+                self.expect(Token::RParen)?;
+
+                let mode = if token == Token::Tab { 4 } else { 5 };
+
+                self.emit_arg(Op::FileWrite, mode);
+            } else {
+                self.expression(1)?;
+
+                let mode = if csv { 2 } else { 0 };
+
+                self.emit_arg(Op::FileWrite, mode);
+            }
+
+            match self.peek() {
+                Token::Comma => {
+                    self.advance();
+
+                    let mode = if csv { 3 } else { 1 };
+
+                    self.emit_arg(Op::FileWrite, mode);
+
+                    if self.at_statement_end() {
+                        if csv {
+                            return Err("expected WRITE value".into());
+                        }
+
+                        self.emit_arg(Op::FileFinish, 0);
+
+                        break;
+                    }
+                }
+
+                Token::Semicolon if !csv => {
+                    self.advance();
+
+                    if self.at_statement_end() {
+                        self.emit_arg(Op::FileFinish, 0);
+
+                        break;
+                    }
+                }
+
+                _ if self.at_statement_end() => {
+                    self.emit_arg(Op::FileFinish, 1);
+
+                    break;
+                }
+
+                _ => {
+                    return Err("expected file PRINT separator".into());
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn file_input_statement(&mut self, whole_line: bool) -> Result<(), String> {
+        self.expect(Token::Hash)?;
+
+        // 파일 번호
+        self.expression(1)?;
+
+        self.expect(Token::Comma)?;
+
+        loop {
+            let name = match self.advance() {
+                Token::Ident(name) => name,
+
+                other => {
+                    return Err(format!("expected variable, got {other:?}"));
+                }
+            };
+
+            let is_string = self.variable_type(&name) == BasicType::Text;
+
+            if whole_line && !is_string {
+                return Err("LINE INPUT requires string variable".into());
+            }
+
+            let (store, slot) = self.lvalue(name)?;
+
+            let mut flags = 0u32;
+
+            if is_string {
+                flags |= 1;
+            }
+
+            if store == Op::SetArray {
+                flags |= 2;
+            }
+
+            if whole_line {
+                flags |= 4;
+            }
+
+            self.emit_arg(Op::FileRead, flags);
+
+            // 기존 변수/배열 저장 Opcode 재사용
+            self.emit_arg(store, slot);
+
+            if whole_line || self.peek() != &Token::Comma {
+                break;
+            }
+
+            self.advance();
+        }
+
+        if !self.at_statement_end() {
+            return Err("expected end of file INPUT".into());
+        }
+
+        // 스택에 유지했던 파일 번호 제거
+        self.emit_arg(Op::FileFinish, 0);
 
         Ok(())
     }

@@ -87,6 +87,17 @@ pub enum Token {
     Palette,
     Window,
     View,
+    Draw,
+    Hash,
+    Open,
+    Close,
+    Output,
+    Append,
+    As,
+    Write,
+    Kill,
+    Name,
+    Files,
 }
 
 pub fn scan(source: &str) -> Result<Vec<Token>, String> {
@@ -135,6 +146,7 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
             b',' => Comma,
             b';' => Semicolon,
             b':' => Colon,
+            b'#' => Hash,
             b'&' => {
                 let radix = match s.get(i) {
                     Some(b'H' | b'h') => {
@@ -264,6 +276,16 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                     "PALETTE" => Palette,
                     "WINDOW" => Window,
                     "VIEW" => View,
+                    "DRAW" => Draw,
+                    "OPEN" => Open,
+                    "CLOSE" => Close,
+                    "OUTPUT" => Output,
+                    "APPEND" => Append,
+                    "AS" => As,
+                    "WRITE" => Write,
+                    "KILL" => Kill,
+                    "NAME" => Name,
+                    "FILES" => Files,
                     _ => Ident(word),
                 }
             }

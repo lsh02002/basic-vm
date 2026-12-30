@@ -93,13 +93,28 @@ pub enum Op {
     Palette,
     KeyDefine,
     KeyDisplay,
+    MapCoord,
+    SetView,
+    SetWindow,
+    PointCoord,
+    ScreenChar,
+    Draw,
+    OpenFile,
+    CloseFile,
+    CloseAll,
+    FileWrite,
+    FileFinish,
+    FileRead,
+    KillFile,
+    RenameFile,
+    FilesList,
 }
 
 impl Op {
     pub fn decode(byte: u8) -> Result<Self, String> {
         use Op::*;
 
-        const OPS: [Op; 90] = [
+        const OPS: [Op; 105] = [
             Constant,
             GetGlobal,
             SetGlobal,
@@ -190,6 +205,21 @@ impl Op {
             Palette,
             KeyDefine,
             KeyDisplay,
+            MapCoord,
+            SetView,
+            SetWindow,
+            PointCoord,
+            ScreenChar,
+            Draw,
+            OpenFile,
+            CloseFile,
+            CloseAll,
+            FileWrite,
+            FileFinish,
+            FileRead,
+            KillFile,
+            RenameFile,
+            FilesList,
         ];
 
         OPS.into_iter()
@@ -234,7 +264,14 @@ impl Op {
                 Self::GetSprite |
                 Self::PutSprite |
                 Self::Palette |
-                Self::KeyDisplay
+                Self::KeyDisplay |
+                Self::MapCoord |
+                Self::SetView |
+                Self::SetWindow |
+                Self::OpenFile |
+                Self::FileWrite |
+                Self::FileFinish |
+                Self::FileRead
         )
     }
 }
@@ -269,6 +306,7 @@ pub struct Chunk {
     pub array_base: usize,
     pub function_names: Vec<String>,
     pub functions: Vec<UserFunction>,
+    pub line_addresses: std::collections::HashMap<u32, u32>,
 }
 
 impl Chunk {

@@ -39,6 +39,8 @@ pub struct Graphics {
     pub key_labels: bool,
 
     key_events: VecDeque<KeyEvent>,
+    pub view: ViewRect,
+    pub world: Option<WorldRect>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -102,6 +104,42 @@ pub fn sprite_layout(words: &[i16]) -> Result<(usize, usize, usize), String> {
     Ok((width, height, word_count))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ViewRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub screen: bool,
+}
+
+impl Default for ViewRect {
+    fn default() -> Self {
+        Self {
+            left: 0,
+            top: 0,
+            right: (WIDTH as i32) - 1,
+            bottom: (HEIGHT as i32) - 1,
+            screen: true,
+        }
+    }
+}
+
+impl ViewRect {
+    pub fn contains(self, x: i32, y: i32) -> bool {
+        x >= self.left && x <= self.right && y >= self.top && y <= self.bottom
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WorldRect {
+    pub x1: f64,
+    pub y1: f64,
+    pub x2: f64,
+    pub y2: f64,
+    pub screen: bool,
+}
+
 impl Graphics {
     pub fn new() -> Result<Self, String> {
         let mut window = Window::new("BASIC VM - SCREEN 7", WIDTH, HEIGHT, WindowOptions {
@@ -134,10 +172,12 @@ impl Graphics {
             palette: PALETTE,
             key_labels: false,
             key_events: VecDeque::new(),
+            view: ViewRect::default(),
+            world: None,
         })
     }
 
-    pub fn pset(&mut self, x: i32, y: i32, color: u8) {
+    pub fn raw_pset(&mut self, x: i32, y: i32, color: u8) {
         if x < 0 || y < 0 || x >= (WIDTH as i32) || y >= (HEIGHT as i32) {
             return;
         }
@@ -147,7 +187,17 @@ impl Graphics {
         self.pages[self.active_page][offset] = color & 15;
     }
 
+    pub fn pset(&mut self, x: i32, y: i32, color: u8) {
+        if self.view.contains(x, y) {
+            self.raw_pset(x, y, color);
+        }
+    }
+
     pub fn point(&self, x: i32, y: i32) -> i32 {
+        if !self.view.contains(x, y) {
+            return -1;
+        }
+
         if x < 0 || y < 0 || x >= (WIDTH as i32) || y >= (HEIGHT as i32) {
             return -1;
         }
@@ -158,7 +208,18 @@ impl Graphics {
     }
 
     pub fn cls(&mut self) {
-        self.pages[self.active_page].fill(self.background);
+        let view = self.view;
+        let page = &mut self.pages[self.active_page];
+
+        for y in view.top..=view.bottom {
+            let start = (y as usize) * WIDTH + (view.left as usize);
+
+            let end = (y as usize) * WIDTH + (view.right as usize) + 1;
+
+            page[start..end].fill(self.background);
+        }
+
+        self.last_point = ((view.left + view.right) / 2, (view.top + view.bottom) / 2);
     }
 
     pub fn present(&mut self) -> Result<(), String> {
@@ -322,14 +383,14 @@ impl Graphics {
             return;
         }
 
+        let view = self.view;
         let page = &mut self.pages[self.active_page];
 
         let mut visited = vec![false; WIDTH * HEIGHT];
-
         let mut stack = vec![(x, y)];
 
         while let Some((x, y)) = stack.pop() {
-            if x < 0 || y < 0 || x >= (WIDTH as i32) || y >= (HEIGHT as i32) {
+            if !view.contains(x, y) {
                 continue;
             }
 
@@ -374,7 +435,7 @@ impl Graphics {
         let top = y1.min(y2);
         let bottom = y1.max(y2);
 
-        if left < 0 || top < 0 || right >= (WIDTH as i32) || bottom >= (HEIGHT as i32) {
+        if !self.view.contains(left, top) || !self.view.contains(right, bottom) {
             return Err("Illegal function call: GET out of bounds".into());
         }
 
@@ -441,7 +502,7 @@ impl Graphics {
                 let dy = y + (sy as i32);
 
                 // 화면 밖은 클리핑
-                if dx < 0 || dy < 0 || dx >= (WIDTH as i32) || dy >= (HEIGHT as i32) {
+                if !self.view.contains(dx, dy) {
                     continue;
                 }
 
@@ -481,7 +542,7 @@ impl Graphics {
                     self.background
                 };
 
-                self.pset((px + dx) as i32, (py + dy) as i32, color);
+                self.raw_pset((px + dx) as i32, (py + dy) as i32, color);
             }
         }
     }
@@ -648,5 +709,430 @@ impl Graphics {
                 }
             }
         }
+    }
+
+    pub fn set_view(
+        &mut self,
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        screen: bool,
+        fill: Option<u8>,
+        border: Option<u8>
+    ) -> Result<(), String> {
+        let left = x1.min(x2);
+        let right = x1.max(x2);
+
+        let top = y1.min(y2);
+        let bottom = y1.max(y2);
+
+        if
+            left < 0 ||
+            top < 0 ||
+            right >= (WIDTH as i32) ||
+            bottom >= (HEIGHT as i32) ||
+            left == right ||
+            top == bottom
+        {
+            return Err("Illegal function call".into());
+        }
+
+        if let Some(color) = fill {
+            for y in top..=bottom {
+                for x in left..=right {
+                    self.raw_pset(x, y, color);
+                }
+            }
+        }
+
+        if let Some(color) = border {
+            for x in left - 1..=right + 1 {
+                self.raw_pset(x, top - 1, color);
+                self.raw_pset(x, bottom + 1, color);
+            }
+
+            for y in top - 1..=bottom + 1 {
+                self.raw_pset(left - 1, y, color);
+                self.raw_pset(right + 1, y, color);
+            }
+        }
+
+        self.view = ViewRect {
+            left,
+            top,
+            right,
+            bottom,
+            screen,
+        };
+
+        self.last_point = ((left + right) / 2, (top + bottom) / 2);
+
+        Ok(())
+    }
+
+    pub fn reset_view(&mut self) {
+        self.view = ViewRect::default();
+
+        self.last_point = ((WIDTH as i32) / 2, (HEIGHT as i32) / 2);
+    }
+
+    pub fn set_window(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        screen: bool
+    ) -> Result<(), String> {
+        if ![x1, y1, x2, y2].iter().all(|n| n.is_finite()) {
+            return Err("Illegal function call".into());
+        }
+
+        let dx = x2 - x1;
+        let dy = y2 - y1;
+
+        if
+            !dx.is_finite() ||
+            !dy.is_finite() ||
+            dx <= 0.0 ||
+            dy <= 0.0 ||
+            !(1.0 / dx).is_finite() ||
+            !(1.0 / dy).is_finite()
+        {
+            return Err("invalid WINDOW coordinates".into());
+        }
+
+        self.world = Some(WorldRect {
+            x1,
+            y1,
+            x2,
+            y2,
+            screen,
+        });
+
+        Ok(())
+    }
+
+    pub fn reset_window(&mut self) {
+        self.world = None;
+    }
+
+    fn mapping(&self) -> (f64, f64, f64, f64) {
+        if let Some(world) = self.world {
+            let v = self.view;
+            let sx = ((v.right - v.left) as f64) / (world.x2 - world.x1);
+            let sy = ((v.bottom - v.top) as f64) / (world.y2 - world.y1);
+            let ox = (v.left as f64) - world.x1 * sx;
+
+            if world.screen {
+                let oy = (v.top as f64) - world.y1 * sy;
+
+                (sx, sy, ox, oy)
+            } else {
+                let oy = (v.bottom as f64) + world.y1 * sy;
+
+                (sx, -sy, ox, oy)
+            }
+        } else if self.view.screen {
+            (1.0, 1.0, 0.0, 0.0)
+        } else {
+            (1.0, 1.0, self.view.left as f64, self.view.top as f64)
+        }
+    }
+
+    pub fn map_coord(
+        &self,
+        x: f64,
+        y: f64,
+        relative: bool,
+        anchor: (i32, i32)
+    ) -> Result<(i32, i32), String> {
+        let (sx, sy, ox, oy) = self.mapping();
+        let (px, py) = if relative {
+            ((anchor.0 as f64) + x * sx, (anchor.1 as f64) + y * sy)
+        } else {
+            (x * sx + ox, y * sy + oy)
+        };
+
+        let px = px.round();
+        let py = py.round();
+
+        if
+            !px.is_finite() ||
+            !py.is_finite() ||
+            !(-32768.0..=32767.0).contains(&px) ||
+            !(-32768.0..=32767.0).contains(&py)
+        {
+            return Err("Overflow".into());
+        }
+
+        Ok((px as i32, py as i32))
+    }
+
+    pub fn point_position(&self, mode: i32) -> Result<f64, String> {
+        let (px, py) = self.last_point;
+        let (sx, sy, ox, oy) = self.mapping();
+        let (lx, ly) = if self.world.is_some() {
+            (((px as f64) - ox) / sx, ((py as f64) - oy) / sy)
+        } else {
+            (px as f64, py as f64)
+        };
+
+        match mode {
+            0 => Ok(px as f64),
+            1 => Ok(py as f64),
+            2 => Ok(lx),
+            3 => Ok(ly),
+
+            _ => Err("Illegal function call".into()),
+        }
+    }
+
+    pub fn ellipse(
+        &mut self,
+        cx: i32,
+        cy: i32,
+        radius: f64,
+        color: u8,
+        start: f64,
+        end: f64,
+        aspect: f64
+    ) -> Result<(), String> {
+        use std::f64::consts::TAU;
+
+        if
+            !radius.is_finite() ||
+            !aspect.is_finite() ||
+            !start.is_finite() ||
+            !end.is_finite() ||
+            radius < 0.0 ||
+            aspect <= 0.0 ||
+            start.abs() > TAU + 0.000001 ||
+            end.abs() > TAU + 0.000001
+        {
+            return Err("Illegal function call".into());
+        }
+
+        let (rx, ry) = if aspect <= 1.0 {
+            (radius, radius * aspect)
+        } else {
+            (radius / aspect, radius)
+        };
+
+        let (sx, sy, _, _) = self.mapping();
+
+        let rx = rx * sx.abs();
+        let ry = ry * sy.abs();
+
+        if !rx.is_finite() || !ry.is_finite() || rx > 32767.0 || ry > 32767.0 {
+            return Err("Overflow".into());
+        }
+
+        let start_angle = start.abs().min(TAU);
+        let mut end_angle = end.abs().min(TAU);
+
+        if end_angle < start_angle {
+            end_angle += TAU;
+        }
+
+        let span = end_angle - start_angle;
+
+        let steps = (span * rx.max(ry)).ceil().clamp(1.0, 65536.0) as usize;
+
+        let mut previous = None;
+        let mut first = (cx, cy);
+
+        for i in 0..=steps {
+            let angle = start_angle + (span * (i as f64)) / (steps as f64);
+
+            let x = cx + ((rx * angle.cos()).round() as i32);
+
+            let y = cy - ((ry * angle.sin()).round() as i32);
+
+            if let Some((px, py)) = previous {
+                let mut style = 0xffff;
+
+                self.line(px, py, x, y, color, &mut style);
+            } else {
+                first = (x, y);
+
+                self.pset(x, y, color);
+            }
+
+            previous = Some((x, y));
+        }
+
+        // 음수 시작 각도: 중심점과 연결
+        if start < 0.0 {
+            let mut style = 0xffff;
+
+            self.line(cx, cy, first.0, first.1, color, &mut style);
+        }
+
+        // 음수 종료 각도: 중심점과 연결
+        if end < 0.0 {
+            if let Some((x, y)) = previous {
+                let mut style = 0xffff;
+
+                self.line(cx, cy, x, y, color, &mut style);
+            }
+        }
+
+        self.last_point = (cx, cy);
+
+        Ok(())
+    }
+
+    pub fn screen_char(&self, row: usize, col: usize) -> Result<u8, String> {
+        if row == 0 || col == 0 || row > TEXT_ROWS || col > TEXT_COLS {
+            return Err("Illegal function call".into());
+        }
+
+        let px = (col - 1) * 8;
+        let py = (row - 1) * 8;
+
+        let page = &self.pages[self.active_page];
+
+        let mut pixels = [0u8; 64];
+
+        for y in 0..8 {
+            for x in 0..8 {
+                pixels[y * 8 + x] = page[(py + y) * WIDTH + px + x];
+            }
+        }
+
+        // 단색 영역은 공백
+        if pixels.iter().all(|p| *p == pixels[0]) {
+            return Ok(32);
+        }
+
+        for code in 33u8..=126 {
+            let Some(glyph) = BASIC_FONTS.get(code as char) else {
+                continue;
+            };
+
+            let mut fg = None;
+            let mut bg = None;
+
+            let mut valid = true;
+
+            for y in 0..8 {
+                for x in 0..8 {
+                    let pixel = pixels[y * 8 + x];
+
+                    let target = if (glyph[y] & (1u8 << x)) != 0 { &mut fg } else { &mut bg };
+
+                    if let Some(color) = *target {
+                        if color != pixel {
+                            valid = false;
+                            break;
+                        }
+                    } else {
+                        *target = Some(pixel);
+                    }
+                }
+
+                if !valid {
+                    break;
+                }
+            }
+
+            if valid && fg.is_some() && bg.is_some() && fg != bg {
+                return Ok(code);
+            }
+        }
+
+        // 문자로 인식할 수 없는 그래픽
+        Ok(0)
+    }
+
+    pub fn draw_macro(&mut self, source: &str) -> Result<(), String> {
+        let source = source.to_ascii_uppercase();
+
+        let mut chars = source.chars().peekable();
+
+        let mut blank = false;
+        let mut no_update = false;
+
+        while let Some(command) = chars.next() {
+            if command.is_whitespace() || command == ';' {
+                continue;
+            }
+            match command {
+                'B' => {
+                    blank = true;
+                    continue;
+                }
+                'N' => {
+                    no_update = true;
+                    continue;
+                }
+                _ => {}
+            }
+
+            let mut number = String::new();
+
+            while chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                number.push(chars.next().unwrap());
+            }
+
+            let n = if number.is_empty() {
+                1
+            } else {
+                number.parse::<i32>().map_err(|_| "invalid DRAW argument")?
+            };
+
+            if !(0..=32767).contains(&n) {
+                return Err("Overflow".into());
+            }
+
+            if command == 'C' {
+                if n > 15 {
+                    return Err("Illegal function call".into());
+                }
+
+                self.foreground = n as u8;
+
+                continue;
+            }
+
+            let (dx, dy) = match command {
+                'U' => (0, -n),
+                'D' => (0, n),
+                'L' => (-n, 0),
+                'R' => (n, 0),
+
+                'E' => (n, -n),
+                'F' => (n, n),
+                'G' => (-n, n),
+                'H' => (-n, -n),
+
+                _ => {
+                    return Err(format!("unsupported DRAW command {command}"));
+                }
+            };
+
+            let from = self.last_point;
+
+            let to = (from.0 + dx, from.1 + dy);
+
+            if !(-32768..=32767).contains(&to.0) || !(-32768..=32767).contains(&to.1) {
+                return Err("Overflow".into());
+            }
+
+            if !blank {
+                let mut style = 0xffff;
+
+                self.line(from.0, from.1, to.0, to.1, self.foreground, &mut style);
+            }
+
+            self.last_point = if no_update { from } else { to };
+
+            blank = false;
+            no_update = false;
+        }
+
+        Ok(())
     }
 }

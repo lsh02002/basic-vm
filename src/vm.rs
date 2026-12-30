@@ -10,6 +10,7 @@ use std::io::IsTerminal;
 use crossterm::event::KeyEvent;
 use crate::value::{ Value, BasicType };
 use crate::graphics::{ Graphics, PAGE_COUNT, PutMode, sprite_layout, TEXT_COLS, TEXT_ROWS };
+use crate::fileio::{ FileTable, file_number };
 
 struct BasicArray {
     lower_bound: usize,
@@ -79,6 +80,7 @@ pub struct Vm {
     text_width: usize,
     key_labels: bool,
     custom_keys: [Option<u8>; 6],
+    files: FileTable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +148,7 @@ impl Vm {
             text_width: 80,
             key_labels: false,
             custom_keys: [None; 6],
+            files: FileTable::default(),
         }
     }
 
@@ -321,6 +324,8 @@ impl Vm {
                 }
 
                 VmStatus::Halted => {
+                    self.files.close_all()?;
+
                     if self.graphics.is_some() {
                         self.leave_raw_mode()?;
                         out.flush().map_err(|e| e.to_string())?;
@@ -788,7 +793,6 @@ impl Vm {
             }
             op @ (OnGoto | OnGosub) => {
                 let table = self.arg()?;
-
                 let value = self.pop_number()?.round();
 
                 if !value.is_finite() || !(0.0..=255.0).contains(&value) {
@@ -796,11 +800,16 @@ impl Vm {
                 }
 
                 let index = value as usize;
-
                 let (_, targets) = self.chunk.on_tables.get(table).ok_or("invalid ON jump table")?;
 
                 if index > 0 {
-                    if let Some(&target) = targets.get(index - 1) {
+                    if let Some(&line) = targets.get(index - 1) {
+                        // 실행 시점에 선택된 행번호의 주소 검색
+                        let target = self.chunk.line_addresses
+                            .get(&line)
+                            .copied()
+                            .ok_or_else(|| { format!("undefined target {line}") })?;
+
                         if op == OnGosub {
                             self.gosub(target as usize)?;
                         } else {
@@ -1067,32 +1076,24 @@ impl Vm {
                 }
             }
             Circle => {
-                let has_color = self.arg()? != 0;
-
-                let color = if has_color { Some(self.pop_color(15)? as u8) } else { None };
-
-                let radius = self.pop_graphics_int()?;
-
-                if radius < 0 {
-                    return Err("Illegal function call".into());
-                }
+                let mask = self.arg()?;
+                let aspect = if (mask & 8) != 0 { self.pop_number()? } else { 1.0 };
+                let end = if (mask & 4) != 0 { self.pop_number()? } else { std::f64::consts::TAU };
+                let start = if (mask & 2) != 0 { self.pop_number()? } else { 0.0 };
+                let color = if (mask & 1) != 0 { Some(self.pop_color(15)? as u8) } else { None };
+                let radius = self.pop_number()?;
 
                 let y = self.pop_graphics_int()?;
                 let x = self.pop_graphics_int()?;
 
-                let graphics = self.graphics
-                    .as_mut()
-                    .ok_or("illegal function call: graphics required")?;
-
+                let graphics = self.graphics.as_mut().ok_or("graphics required")?;
                 let color = color.unwrap_or(graphics.foreground);
 
-                graphics.circle(x, y, radius, color);
+                graphics.ellipse(x, y, radius, color, start, end, aspect)?;
             }
             Paint => {
                 let mask = self.arg()?;
-
                 let border = if (mask & 2) != 0 { Some(self.pop_color(15)? as u8) } else { None };
-
                 let color = if (mask & 1) != 0 { Some(self.pop_color(15)? as u8) } else { None };
 
                 let y = self.pop_graphics_int()?;
@@ -1121,6 +1122,25 @@ impl Vm {
                     .ok_or("illegal function call: graphics required")?;
 
                 graphics.pcopy(source as usize, destination as usize)?;
+            }
+            ScreenChar => {
+                let col = self.pop_screen_position(TEXT_COLS as u32)? as usize;
+                let row = self.pop_screen_position(TEXT_ROWS as u32)? as usize;
+                let graphics = self.graphics.as_ref().ok_or("graphics required")?;
+                let code = graphics.screen_char(row, col)?;
+
+                self.stack.push(Value::Number(code as f64));
+            }
+            Draw => {
+                let source = match self.pop()? {
+                    Value::Text(text) => text,
+                    _ => {
+                        return Err("Type mismatch".into());
+                    }
+                };
+                let graphics = self.graphics.as_mut().ok_or("graphics required")?;
+
+                graphics.draw_macro(&source)?;
             }
             KeyDefine => {
                 let text = match self.pop()? {
@@ -1232,6 +1252,235 @@ impl Vm {
                     .ok_or("illegal function call: graphics required")?;
 
                 graphics.put_sprite(x, y, &words, mode)?;
+            }
+            MapCoord => {
+                let flags = self.arg()?;
+
+                let y = self.pop_number()?;
+                let x = self.pop_number()?;
+
+                let graphics = self.graphics.as_ref().ok_or("graphics required")?;
+                let anchor = if (flags & 1) != 0 && (flags & 2) != 0 {
+                    let base = self.stack.len().checked_sub(2).ok_or("stack underflow")?;
+
+                    match (&self.stack[base], &self.stack[base + 1]) {
+                        (Value::Number(px), Value::Number(py)) => { (*px as i32, *py as i32) }
+
+                        _ => {
+                            return Err("Type mismatch".into());
+                        }
+                    }
+                } else {
+                    graphics.last_point
+                };
+
+                let (px, py) = graphics.map_coord(x, y, (flags & 1) != 0, anchor)?;
+
+                self.stack.push(Value::Number(px as f64));
+                self.stack.push(Value::Number(py as f64));
+            }
+            SetView => {
+                let flags = self.arg()?;
+
+                if flags == 0 {
+                    let graphics = self.graphics.as_mut().ok_or("graphics required")?;
+
+                    graphics.reset_view();
+                } else {
+                    let border = if (flags & 8) != 0 {
+                        Some(self.pop_color(15)? as u8)
+                    } else {
+                        None
+                    };
+                    let fill = if (flags & 4) != 0 {
+                        Some(self.pop_color(15)? as u8)
+                    } else {
+                        None
+                    };
+
+                    let y2 = self.pop_graphics_int()?;
+                    let x2 = self.pop_graphics_int()?;
+
+                    let y1 = self.pop_graphics_int()?;
+                    let x1 = self.pop_graphics_int()?;
+
+                    let graphics = self.graphics.as_mut().ok_or("graphics required")?;
+
+                    graphics.set_view(x1, y1, x2, y2, (flags & 2) != 0, fill, border)?;
+                }
+            }
+            SetWindow => {
+                let flags = self.arg()?;
+
+                if flags == 0 {
+                    let graphics = self.graphics.as_mut().ok_or("graphics required")?;
+
+                    graphics.reset_window();
+                } else {
+                    let y2 = self.pop_number()?;
+                    let x2 = self.pop_number()?;
+
+                    let y1 = self.pop_number()?;
+                    let x1 = self.pop_number()?;
+
+                    let graphics = self.graphics.as_mut().ok_or("graphics required")?;
+
+                    graphics.set_window(x1, y1, x2, y2, (flags & 2) != 0)?;
+                }
+            }
+            PointCoord => {
+                let mode = self.pop_graphics_int()?;
+
+                let graphics = self.graphics.as_ref().ok_or("graphics required")?;
+
+                let result = graphics.point_position(mode)?;
+
+                self.stack.push(Value::Number(result));
+            }
+            OpenFile => {
+                let mode = self.arg()?;
+                let (path, number, mode) = if mode == 3 {
+                    let path = self.pop_text()?;
+                    let number = self.pop_file_number()?;
+                    let mode = self.pop_text()?.to_ascii_uppercase();
+                    let mode = match mode.as_str() {
+                        "I" => 0,
+                        "O" => 1,
+                        "A" => 2,
+
+                        _ => {
+                            return Err("Bad file mode".into());
+                        }
+                    };
+                    (path, number, mode)
+                } else {
+                    let number = self.pop_file_number()?;
+                    let path = self.pop_text()?;
+                    (path, number, mode)
+                };
+                self.files.open(&path, number, mode)?;
+            }
+            CloseFile => {
+                let number = self.pop_file_number()?;
+                self.files.close(number)?;
+            }
+            CloseAll => {
+                self.files.close_all()?;
+            }
+            FileWrite => {
+                let mode = self.arg()?;
+                match mode {
+                    0 | 2 => {
+                        let value = self.pop()?;
+                        let number = self.file_number_at(0)?;
+                        let text = if mode == 2 {
+                            match value {
+                                Value::Text(text) => {
+                                    format!("\"{}\"", text.replace('"', "\"\""))
+                                }
+                                Value::Number(n) => { n.to_string() }
+                            }
+                        } else {
+                            value.to_string()
+                        };
+                        self.files.write_text(number, &text)?;
+                    }
+                    1 => {
+                        let number = self.file_number_at(0)?;
+                        self.files.print_zone(number)?;
+                    }
+                    3 => {
+                        let number = self.file_number_at(0)?;
+                        self.files.write_text(number, ",")?;
+                    }
+                    4 | 5 => {
+                        let n = self.pop_number()?;
+
+                        if !n.is_finite() || n.fract() != 0.0 || !(0.0..=255.0).contains(&n) {
+                            return Err("Illegal function call".into());
+                        }
+                        let number = self.file_number_at(0)?;
+                        if mode == 4 {
+                            if n < 1.0 {
+                                return Err("Illegal function call".into());
+                            }
+                            let target = (n as usize) - 1;
+                            let current = self.files.column(number)?;
+                            if current > target {
+                                self.files.newline(number)?;
+                            }
+                            let current = self.files.column(number)?;
+                            self.files.write_text(number, &" ".repeat(target - current))?;
+                        } else {
+                            self.files.write_text(number, &" ".repeat(n as usize))?;
+                        }
+                    }
+                    _ => {
+                        return Err("invalid file write mode".into());
+                    }
+                }
+            }
+            FileFinish => {
+                let newline = self.arg()? != 0;
+                let number = self.pop_file_number()?;
+                if newline {
+                    self.files.newline(number)?;
+                }
+            }
+            FileRead => {
+                let flags = self.arg()?;
+                let is_string = (flags & 1) != 0;
+                let is_array = (flags & 2) != 0;
+                let whole_line = (flags & 4) != 0;
+                let depth = if is_array {
+                    // 배열 인덱스 위에 있는 차원 개수
+                    let rank = match self.stack.last() {
+                        Some(Value::Number(n)) if n.fract() == 0.0 && (1.0..=8.0).contains(n) => {
+                            *n as usize
+                        }
+                        _ => {
+                            return Err("invalid array rank".into());
+                        }
+                    };
+                    rank + 1
+                } else {
+                    0
+                };
+                let number = self.file_number_at(depth)?;
+                let text = if whole_line {
+                    self.files.read_line(number)?
+                } else {
+                    self.files.read_field(number)?
+                };
+                let value = if is_string {
+                    Value::Text(text)
+                } else {
+                    let normalized = text.trim().replace('D', "E").replace('d', "e");
+                    let number = normalized.parse::<f64>().map_err(|_| "expected numeric input")?;
+                    if !number.is_finite() {
+                        return Err("Overflow".into());
+                    }
+                    Value::Number(number)
+                };
+                self.stack.push(value);
+            }
+            KillFile => {
+                let path = self.pop_text()?;
+                self.files.kill(&path)?;
+            }
+            RenameFile => {
+                let destination = self.pop_text()?;
+                let source = self.pop_text()?;
+                self.files.rename(&source, &destination)?;
+            }
+            FilesList => {
+                let path = self.pop_text()?;
+                let names = self.files.list_files(&path)?;
+                for name in names {
+                    self.write_text(out, &name)?;
+                    self.write_text(out, "\n")?;
+                }
+                out.flush().map_err(|e| e.to_string())?;
             }
             Stop => {
                 return Ok(VmStatus::Stopped);
@@ -1823,6 +2072,23 @@ impl Vm {
             return Ok(());
         }
 
+        if matches!(name, "EOF" | "LOF" | "LOC") {
+            let number = self.pop_file_number()?;
+
+            let result = match name {
+                "EOF" => {
+                    if self.files.eof(number)? { -1.0 } else { 0.0 }
+                }
+                "LOF" => { self.files.lof(number)? as f64 }
+                "LOC" => { self.files.loc(number)? as f64 }
+                _ => unreachable!(),
+            };
+
+            self.stack.push(Value::Number(result));
+
+            return Ok(());
+        }
+
         let mut args = Vec::new();
 
         for _ in 0..argc {
@@ -2244,6 +2510,31 @@ impl Vm {
         }
 
         MEMORY_BUDGET.saturating_sub(used) as f64
+    }
+
+    fn pop_file_number(&mut self) -> Result<u8, String> {
+        file_number(self.pop_number()?)
+    }
+
+    fn file_number_at(&self, depth: usize) -> Result<u8, String> {
+        let index = self.stack
+            .len()
+            .checked_sub(depth + 1)
+            .ok_or("stack underflow")?;
+
+        match self.stack.get(index) {
+            Some(Value::Number(n)) => file_number(*n),
+
+            _ => Err("Bad file number".into()),
+        }
+    }
+
+    fn pop_text(&mut self) -> Result<String, String> {
+        match self.pop()? {
+            Value::Text(text) => Ok(text),
+
+            _ => Err("Type mismatch".into()),
+        }
     }
 }
 

@@ -1,6 +1,5 @@
 use std::io::{ self, BufRead, Write };
 use crate::chunk::{ Chunk, Op };
-use crate::value::Value;
 use std::time::Duration;
 use crossterm::{
     event::{ self, Event, KeyCode, KeyEventKind, KeyModifiers },
@@ -9,8 +8,10 @@ use crossterm::{
 use std::collections::VecDeque;
 use std::io::IsTerminal;
 use crossterm::event::KeyEvent;
+use crate::value::{ Value, BasicType };
 
 struct BasicArray {
+    lower_bound: usize,
     dimensions: Vec<usize>,
     values: Vec<Value>,
 }
@@ -43,6 +44,15 @@ struct ReturnFrame {
     key: Option<usize>,
 }
 
+struct FnFrame {
+    slot: usize,
+    return_ip: usize,
+    call_site: usize,
+    stack_base: usize,
+    args: Vec<Value>,
+    result_type: BasicType,
+}
+
 pub struct Vm {
     chunk: Chunk,
     ip: usize,
@@ -62,6 +72,8 @@ pub struct Vm {
     screen_row: usize,
     last_error_code: u32,
     last_error_line: u32,
+    fn_stack: Vec<FnFrame>,
+    fn_defined: Vec<Option<usize>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +98,8 @@ impl BasicArray {
         let mut offset = 0;
 
         for (&index, &size) in indices.iter().zip(self.dimensions.iter()) {
+            let index = index.checked_sub(self.lower_bound).ok_or("subscript out of range")?;
+
             if index >= size {
                 return Err("subscript out of range".into());
             }
@@ -105,13 +119,7 @@ impl Vm {
             stack: Vec::new(),
             globals: chunk.globals
                 .iter()
-                .map(|name| {
-                    if name.ends_with('$') {
-                        Value::Text(String::new())
-                    } else {
-                        Value::Number(0.0)
-                    }
-                })
+                .map(|name| { BasicType::stored(name).default_value() })
                 .collect(),
             print_col: 0,
             trace_enabled: false,
@@ -127,6 +135,8 @@ impl Vm {
             screen_row: 1,
             last_error_code: 0,
             last_error_line: 0,
+            fn_stack: Vec::new(),
+            fn_defined: vec![None; chunk.function_names.len()],
         }
     }
 
@@ -200,7 +210,7 @@ impl Vm {
                 .binary_search_by_key(&self.ip, |statement| statement.start)
                 .is_ok();
 
-            if is_statement_start && self.stack.is_empty() {
+            if is_statement_start && self.stack.is_empty() && self.fn_stack.is_empty() {
                 self.poll_key_traps()?;
             }
 
@@ -223,8 +233,6 @@ impl Vm {
                 }
             }
 
-            let opcode = self.chunk.code.get(offset).and_then(|&byte| Op::decode(byte).ok());
-
             let stack_depth = self.stack.len();
 
             // step은 반복당 반드시 한 번만 호출
@@ -232,6 +240,17 @@ impl Vm {
                 Ok(status) => status,
 
                 Err(e) => {
+                    let offset = self.fn_stack
+                        .first()
+                        .map(|frame| frame.call_site)
+                        .unwrap_or(offset);
+
+                    self.fn_stack.clear();
+
+                    let opcode = self.chunk.code
+                        .get(offset)
+                        .and_then(|&byte| Op::decode(byte).ok());
+
                     if e != "Interrupted" {
                         self.last_error_code = crate::builtins::error_code(&e);
 
@@ -329,13 +348,8 @@ impl Vm {
                 let value = self.pop()?;
 
                 let name = self.chunk.globals.get(index).ok_or("invalid global index")?;
-
-                let expects_string = name.ends_with('$');
-                let is_string = matches!(&value, Value::Text(_));
-
-                if expects_string != is_string {
-                    return Err(format!("type mismatch: {name}"));
-                }
+                let kind = BasicType::stored(name);
+                let value = kind.coerce(value)?;
 
                 *self.globals.get_mut(index).ok_or("invalid global index")? = value;
             }
@@ -626,12 +640,20 @@ impl Vm {
             }
             DimArray => {
                 let slot = self.arg()?;
+
                 let bounds = self.pop_array_indices()?;
 
-                let dimensions: Vec<usize> = bounds
-                    .iter()
-                    .map(|&n| n + 1)
-                    .collect();
+                let base = self.chunk.array_base;
+
+                let mut dimensions = Vec::new();
+
+                for bound in bounds {
+                    if bound < base {
+                        return Err("subscript out of range".into());
+                    }
+
+                    dimensions.push(bound - base + 1);
+                }
 
                 let mut total = 1usize;
 
@@ -644,13 +666,8 @@ impl Vm {
                 }
 
                 let name = self.chunk.arrays.get(slot).ok_or("invalid array slot")?;
-
-                let default = if name.ends_with('$') {
-                    Value::Text(String::new())
-                } else {
-                    Value::Number(0.0)
-                };
-
+                let kind = BasicType::stored(name);
+                let default = kind.default_value();
                 let array = self.arrays.get_mut(slot).ok_or("invalid array slot")?;
 
                 if array.is_some() {
@@ -658,6 +675,8 @@ impl Vm {
                 }
 
                 *array = Some(BasicArray {
+                    lower_bound: base,
+
                     dimensions,
                     values: vec![default; total],
                 });
@@ -672,31 +691,21 @@ impl Vm {
                     .ok_or("array not dimensioned")?;
 
                 let offset = array.offset(&indices)?;
-
                 let value = array.values[offset].clone();
 
                 self.stack.push(value);
             }
             SetArray => {
                 let slot = self.arg()?;
-
                 let value = self.pop()?;
                 let indices = self.pop_array_indices()?;
-
                 let name = self.chunk.arrays.get(slot).ok_or("invalid array slot")?;
-
-                let expects_string = name.ends_with('$');
-                let is_string = matches!(&value, Value::Text(_));
-
-                if expects_string != is_string {
-                    return Err("array type mismatch".into());
-                }
-
+                let kind = BasicType::stored(name);
+                let value = kind.coerce(value)?;
                 let array = self.arrays
                     .get_mut(slot)
                     .and_then(Option::as_mut)
                     .ok_or("array not dimensioned")?;
-
                 let offset = array.offset(&indices)?;
 
                 array.values[offset] = value;
@@ -862,12 +871,45 @@ impl Vm {
                 let index = self.arg()?;
 
                 if index > self.chunk.data.len() {
-                    return Err(
-                        "invalid DATA position".into()
-                    );
+                    return Err("invalid DATA position".into());
                 }
 
                 self.data_ptr = index;
+            }
+            DefineFn => {
+                let definition = self.arg()?;
+
+                let function = self.chunk.functions
+                    .get(definition)
+                    .ok_or("invalid function definition")?;
+
+                let active = self.fn_defined.get_mut(function.slot).ok_or("invalid function slot")?;
+
+                *active = Some(definition);
+            }
+            CallUser => {
+                let call_site = self.ip - 1;
+
+                let operand = self.arg()?;
+
+                let slot = operand >> 8;
+                let argc = operand & 0xff;
+
+                self.call_user_function(slot, argc, call_site)?;
+            }
+            GetLocal => {
+                let slot = self.arg()?;
+
+                let value = self.fn_stack
+                    .last()
+                    .and_then(|frame| frame.args.get(slot))
+                    .ok_or("invalid function parameter")?
+                    .clone();
+
+                self.stack.push(value);
+            }
+            ReturnFn => {
+                self.return_user_function()?;
             }
             Stop => {
                 return Ok(VmStatus::Stopped);
@@ -1462,6 +1504,76 @@ impl Vm {
         }
 
         Ok(n as i16)
+    }
+
+    fn call_user_function(
+        &mut self,
+        slot: usize,
+        argc: usize,
+        call_site: usize
+    ) -> Result<(), String> {
+        let definition = self.fn_defined
+            .get(slot)
+            .copied()
+            .flatten()
+            .ok_or("Undefined user function")?;
+
+        // GW-BASIC은 재귀 DEF FN을 지원하지 않음
+        if self.fn_stack.iter().any(|f| f.slot == slot) {
+            return Err("Illegal function call: recursive DEF FN".into());
+        }
+
+        if self.fn_stack.len() >= 128 {
+            return Err("Out of memory: function stack overflow".into());
+        }
+
+        let function = self.chunk.functions.get(definition).ok_or("invalid function definition")?;
+
+        if argc != function.params.len() {
+            return Err("Wrong number of function arguments".into());
+        }
+
+        let stack_base = self.stack.len().checked_sub(argc).ok_or("stack underflow")?;
+
+        let args = self.stack
+            .split_off(stack_base)
+            .into_iter()
+            .zip(function.params.iter().copied())
+            .map(|(value, kind)| kind.coerce(value))
+            .collect::<Result<Vec<Value>, String>>()?;
+
+        let entry = function.entry;
+        let result_type = function.result_type;
+
+        self.fn_stack.push(FnFrame {
+            slot,
+            return_ip: self.ip,
+            call_site,
+            stack_base,
+            args,
+            result_type,
+        });
+
+        self.jump(entry)
+    }
+
+    fn return_user_function(&mut self) -> Result<(), String> {
+        let (stack_base, result_type) = self.fn_stack
+            .last()
+            .map(|f| (f.stack_base, f.result_type))
+            .ok_or("RETURN FN without function call")?;
+
+        if self.stack.len() != stack_base + 1 {
+            return Err("invalid function stack".into());
+        }
+
+        let result = result_type.coerce(self.pop()?)?;
+
+        let frame = self.fn_stack.pop().ok_or("missing function frame")?;
+
+        self.stack.push(result);
+
+        self.jump(frame.return_ip)
     }
 }
 

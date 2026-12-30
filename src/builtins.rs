@@ -140,6 +140,8 @@ pub fn error_code(message: &str) -> u32 {
         15
     } else if msg.contains("resume without error") {
         20
+    } else if msg.contains("undefined user function") {
+        18
     } else {
         // 아직 매핑되지 않은 VM 오류
         255

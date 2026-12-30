@@ -1,8 +1,9 @@
 use std::collections::{ BTreeMap, HashMap };
 use crate::{ chunk::{ Chunk, Op }, scanner::{ scan, Token } };
-use crate::value::Value;
+use crate::value::{ Value, BasicType };
 use crate::string_functions::{ FUNCTIONS };
 use crate::chunk::StatementSpan;
+use crate::chunk::UserFunction;
 
 pub fn compile(source: &str) -> Result<Chunk, String> {
     // Classic BASIC runs in numeric line order, not physical file order.
@@ -48,10 +49,7 @@ pub fn compile(source: &str) -> Result<Chunk, String> {
         let address = compiler.address()?;
         compiler.labels.insert(line, address);
         // BASIC 행 번호에 해당하는 DATA 시작 위치
-        compiler.data_labels.insert(
-            line,
-            compiler.chunk.data.len(),
-        );
+        compiler.data_labels.insert(line, compiler.chunk.data.len());
         compiler.tokens = scan(stmt).map_err(|e| format!("line {line}: {e}"))?;
         compiler.pos = 0;
         compiler.compile_line().map_err(|e| format!("line {line}: {e}"))?;
@@ -92,20 +90,12 @@ pub fn compile(source: &str) -> Result<Chunk, String> {
         let index = *compiler.data_labels
             .get(&fix.target)
             .ok_or_else(|| {
-                format!(
-                    "line {}: undefined RESTORE target {}",
-                    fix.line,
-                    fix.target
-                )
+                format!("line {}: undefined RESTORE target {}", fix.line, fix.target)
             })?;
 
-        let index = u32::try_from(index)
-            .map_err(|_| "too many DATA entries")?;
+        let index = u32::try_from(index).map_err(|_| "too many DATA entries")?;
 
-        compiler.chunk.patch(
-            fix.operand,
-            index,
-        );
+        compiler.chunk.patch(fix.operand, index);
     }
 
     Ok(compiler.chunk)
@@ -144,6 +134,9 @@ struct Compiler {
     while_loops: Vec<WhileLoop>,
     data_labels: HashMap<u32, usize>,
     restore_fixups: Vec<Fixup>,
+    default_types: [BasicType; 26],
+    option_base_seen: bool,
+    fn_params: Option<HashMap<String, u32>>,
 }
 
 impl Compiler {
@@ -187,6 +180,7 @@ impl Compiler {
         {
             return Err(format!("{name} is a reserved builtin name"));
         }
+        let name = self.typed_name(&name);
         if let Some(index) = self.globals.get(&name) {
             return Ok(*index);
         }
@@ -241,7 +235,11 @@ impl Compiler {
             }
         };
 
-        if name.ends_with('$') {
+        let name = self.typed_name(&name);
+        let kind = self.variable_type(&name);
+
+        // ★ 기존 name.ends_with('$') 검사 교체
+        if kind == BasicType::Text {
             return Err("FOR requires a numeric variable".into());
         }
 
@@ -256,7 +254,7 @@ impl Compiler {
         self.expect(Token::To)?;
         self.expression(1)?;
 
-        let limit = self.global(format!("@limit{}", self.chunk.code.len()))?;
+        let limit = self.global(format!("@limit{}{}", self.chunk.code.len(), kind.suffix()))?;
 
         self.emit_arg(Op::SetGlobal, limit);
 
@@ -269,7 +267,7 @@ impl Compiler {
             self.emit_arg(Op::Constant, constant);
         }
 
-        let step = self.global(format!("@step{}", self.chunk.code.len()))?;
+        let step = self.global(format!("@step{}{}", self.chunk.code.len(), kind.suffix()))?;
 
         self.emit_arg(Op::SetGlobal, step);
 
@@ -308,9 +306,7 @@ impl Compiler {
                 Token::Ident(name) => name,
 
                 other => {
-                    return Err(format!(
-                        "expected NEXT variable, got {other:?}"
-                    ));
+                    return Err(format!("expected NEXT variable, got {other:?}"));
                 }
             };
 
@@ -570,7 +566,7 @@ impl Compiler {
         };
 
         // 두 변수의 자료형 검사
-        if a.ends_with('$') != b.ends_with('$') {
+        if self.variable_type(&a) != self.variable_type(&b) {
             return Err("SWAP type mismatch".into());
         }
 
@@ -664,6 +660,8 @@ impl Compiler {
         {
             return Err(format!("{name} is a reserved builtin name"));
         }
+
+        let name = self.typed_name(&name);
 
         if let Some(index) = self.chunk.arrays.iter().position(|n| n == &name) {
             return Ok(index as u32);
@@ -1072,6 +1070,144 @@ impl Compiler {
         Ok(())
     }
 
+    fn def_type_statement(&mut self, kind: BasicType) -> Result<(), String> {
+        // 현재 구현에서는 변수 사용 전에만 선언 허용
+        if !self.chunk.globals.is_empty() || !self.chunk.arrays.is_empty() {
+            return Err("DEF type must precede variable use".into());
+        }
+
+        loop {
+            let start = self.type_letter()?;
+
+            let end = if self.peek() == &Token::Minus {
+                self.advance();
+
+                self.type_letter()?
+            } else {
+                start
+            };
+
+            if start > end {
+                return Err("invalid DEF type range".into());
+            }
+
+            for index in start..=end {
+                self.default_types[index] = kind;
+            }
+
+            if self.peek() != &Token::Comma {
+                break;
+            }
+
+            self.advance();
+        }
+
+        Ok(())
+    }
+
+    fn def_fn_statement(&mut self) -> Result<(), String> {
+        let name = match self.advance() {
+            Token::Ident(name) if name.starts_with("FN") => name,
+
+            other => {
+                return Err(format!(
+                    "expected function name, got {other:?}"
+                ));
+            }
+        };
+
+        let slot = self.function_slot(&name)?;
+        let result_type = self.variable_type(&name[2..]);
+
+        let mut params = HashMap::new();
+        let mut param_types = Vec::new();
+
+        // 매개변수 목록
+        if self.peek() == &Token::LParen {
+            self.advance();
+
+            if self.peek() != &Token::RParen {
+                loop {
+                    let param = match self.advance() {
+                        Token::Ident(name) => name,
+
+                        other => {
+                            return Err(format!(
+                                "expected parameter, got {other:?}"
+                            ));
+                        }
+                    };
+
+                    let param = self.typed_name(&param);
+                    let kind = self.variable_type(&param);
+
+                    let index = param_types.len();
+
+                    if index >= 255 {
+                        return Err("too many parameters".into());
+                    }
+
+                    if params.insert(
+                        param.clone(),
+                        index as u32,
+                    ).is_some() {
+                        return Err(format!(
+                            "duplicate parameter {param}"
+                        ));
+                    }
+
+                    param_types.push(kind);
+
+                    if self.peek() != &Token::Comma {
+                        break;
+                    }
+
+                    self.advance();
+                }
+            }
+
+            self.expect(Token::RParen)?;
+        }
+
+        self.expect(Token::Eq)?;
+
+        let definition = u32::try_from(
+            self.chunk.functions.len()
+        ).map_err(|_| "too many function definitions")?;
+
+        // DEF FN 실행 시 함수 활성화
+        self.emit_arg(Op::DefineFn, definition);
+
+        // 일반 실행에서는 함수 본문을 건너뜀
+        let skip = self.emit_arg(Op::Jump, 0);
+
+        let entry = self.address()? as usize;
+
+        self.chunk.functions.push(UserFunction {
+            slot,
+            entry,
+            params: param_types,
+            result_type,
+        });
+
+        // 함수 내부의 지역 매개변수 활성화
+        self.fn_params = Some(params);
+
+        let result = self.expression(1);
+
+        self.fn_params = None;
+
+        result?;
+
+        self.emit(Op::ReturnFn);
+
+        let end = self.address()?;
+
+        self.chunk.patch(skip, end);
+
+        Ok(())
+    }
+
     fn statement_body(&mut self) -> Result<(), String> {
         use Token::*;
         match self.advance() {
@@ -1107,6 +1243,20 @@ impl Compiler {
             Resume => self.resume_statement()?,
             Restore => self.restore_statement()?,
             Key => self.key_statement()?,
+            Option => self.option_statement()?,
+            Def => self.def_fn_statement()?,
+            DefInt => {
+                self.def_type_statement(BasicType::Integer)?;
+            }
+            DefSng => {
+                self.def_type_statement(BasicType::Single)?;
+            }
+            DefDbl => {
+                self.def_type_statement(BasicType::Double)?;
+            }
+            DefStr => {
+                self.def_type_statement(BasicType::Text)?;
+            }
             Input => {
                 let mut show_question = true;
 
@@ -1139,7 +1289,7 @@ impl Compiler {
                     }
                 };
 
-                let is_string = name.ends_with('$');
+                let is_string = self.variable_type(&name) == BasicType::Text;
                 let (store, slot) = self.lvalue(name)?;
 
                 let op = match (is_string, show_question) {
@@ -1171,7 +1321,7 @@ impl Compiler {
             Stop => self.emit(Op::Stop),
             Cls => self.emit(Op::Cls),
             Tron => self.emit(Op::Tron),
-            Troff => self.emit(Op::Troff),            
+            Troff => self.emit(Op::Troff),
             End => self.emit(Op::Halt),
             other => {
                 return Err(format!("expected statement, got {other:?}"));
@@ -1212,16 +1362,35 @@ impl Compiler {
                 self.emit_arg(Op::Constant, index);
             }
             Ident(name) => {
-                if let Some(id) = crate::string_functions::lookup(&name) {
+                if name.starts_with("FN") {
+                    self.user_function_call(&name)?;
+
+                } else if let Some(slot) = self.local_slot(&name) {
+                    if self.peek() == &Token::LParen {
+                        return Err(
+                            "function parameter cannot be indexed".into()
+                        );
+                    }
+
+                    self.emit_arg(Op::GetLocal, slot);
+
+                } else if let Some(id) =
+                    crate::string_functions::lookup(&name)
+                {
                     self.string_function(id)?;
-                } else if let Some(id) = crate::builtins::lookup(&name) {
+
+                } else if let Some(id) =
+                    crate::builtins::lookup(&name)
+                {
                     self.builtin_function(id)?;
+
                 } else if self.peek() == &Token::LParen {
                     let slot = self.array_slot(name)?;
 
                     self.array_args()?;
 
                     self.emit_arg(Op::GetArray, slot);
+
                 } else {
                     let slot = self.global(name)?;
 
@@ -1276,25 +1445,18 @@ impl Compiler {
         matches!(self.peek(), Token::Eof | Token::Colon | Token::Else)
     }
 
-    fn close_for(
-        &mut self,
-        name: Option<String>,
-    ) -> Result<(), String> {
-        let info = self.for_loops
-            .pop()
-            .ok_or("NEXT without FOR")?;
+    fn close_for(&mut self, name: Option<String>) -> Result<(), String> {
+        let info = self.for_loops.pop().ok_or("NEXT without FOR")?;
 
         // 내부 WHILE이 닫혔는지 검사
-        if self.while_loops.last()
-            .is_some_and(|w| w.start > info.start)
-        {
-            return Err(
-                "expected WEND before NEXT".into()
-            );
+        if self.while_loops.last().is_some_and(|w| w.start > info.start) {
+            return Err("expected WEND before NEXT".into());
         }
 
         // 변수 이름 검사
         if let Some(name) = name {
+            let name = self.typed_name(&name);
+
             if name != info.variable {
                 return Err(format!(
                     "expected NEXT {}, got NEXT {}",
@@ -1335,8 +1497,7 @@ impl Compiler {
         // RESTORE 8000
         let target = self.target()?;
 
-        let operand =
-            self.emit_arg(Op::RestoreData, 0);
+        let operand = self.emit_arg(Op::RestoreData, 0);
 
         self.restore_fixups.push(Fixup {
             operand,
@@ -1345,6 +1506,168 @@ impl Compiler {
         });
 
         Ok(())
+    }
+
+    fn variable_type(&self, name: &str) -> BasicType {
+        // 명시적 접미사가 최우선
+        if let Some(kind) = BasicType::from_name(name) {
+            return kind;
+        }
+
+        // Compiler가 생성한 내부 변수
+        if name.starts_with('@') {
+            return BasicType::Double;
+        }
+
+        let first = name.as_bytes().first().copied().unwrap_or(b'_').to_ascii_uppercase();
+
+        if first.is_ascii_uppercase() {
+            let index = (first - b'A') as usize;
+
+            self.default_types[index]
+        } else {
+            BasicType::Single
+        }
+    }
+
+    fn typed_name(&self, name: &str) -> String {
+        if BasicType::from_name(name).is_some() {
+            return name.to_string();
+        }
+
+        let kind = self.variable_type(name);
+
+        format!("{}{}", name, kind.suffix())
+    }
+
+    fn type_letter(&mut self) -> Result<usize, String> {
+        match self.advance() {
+            Token::Ident(name) => {
+                let bytes = name.as_bytes();
+
+                if bytes.len() != 1 || !bytes[0].is_ascii_uppercase() {
+                    return Err("expected letter A-Z".into());
+                }
+
+                Ok((bytes[0] - b'A') as usize)
+            }
+
+            _ => Err("expected letter A-Z".into()),
+        }
+    }
+
+    fn option_statement(&mut self) -> Result<(), String> {
+        self.expect(Token::Base)?;
+
+        let base = match self.advance() {
+            Token::Number(n) if n == 0.0 => 0,
+
+            Token::Number(n) if n == 1.0 => 1,
+
+            _ => {
+                return Err(
+                    "OPTION BASE must be 0 or 1".into()
+                );
+            }
+        };
+
+        if !self.chunk.arrays.is_empty() {
+            return Err(
+                "OPTION BASE must precede arrays".into()
+            );
+        }
+
+        if self.option_base_seen
+            && self.chunk.array_base != base
+        {
+            return Err(
+                "Duplicate OPTION BASE".into()
+            );
+        }
+
+        self.chunk.array_base = base;
+
+        self.option_base_seen = true;
+
+        Ok(())
+    }
+
+    fn function_slot(
+        &mut self,
+        name: &str,
+    ) -> Result<usize, String> {
+        let raw = name
+            .strip_prefix("FN")
+            .filter(|s| !s.is_empty())
+            .ok_or("expected FN function name")?;
+
+        let name = format!("FN{}", self.typed_name(raw));
+
+        if let Some(index) = self.chunk
+            .function_names
+            .iter()
+            .position(|n| n == &name)
+        {
+            return Ok(index);
+        }
+
+        let index = self.chunk.function_names.len();
+
+        if index > 0x00FF_FFFF {
+            return Err("too many functions".into());
+        }
+
+        self.chunk.function_names.push(name);
+
+        Ok(index)
+    }
+
+    fn user_function_call(
+        &mut self,
+        name: &str,
+    ) -> Result<(), String> {
+        let slot = self.function_slot(name)?;
+
+        let mut argc = 0u32;
+
+        if self.peek() == &Token::LParen {
+            self.advance();
+
+            if self.peek() != &Token::RParen {
+                loop {
+                    if argc >= 255 {
+                        return Err("too many arguments".into());
+                    }
+
+                    self.expression(1)?;
+
+                    argc += 1;
+
+                    if self.peek() != &Token::Comma {
+                        break;
+                    }
+
+                    self.advance();
+                }
+            }
+
+            self.expect(Token::RParen)?;
+        }
+
+        let operand = ((slot as u32) << 8) | argc;
+
+        self.emit_arg(Op::CallUser, operand);
+
+        Ok(())
+    }
+
+    fn local_slot(&self, name: &str) -> Option<u32> {
+        let name = self.typed_name(name);
+
+        self.fn_params
+            .as_ref()?
+            .get(&name)
+            .copied()
     }
 }
 

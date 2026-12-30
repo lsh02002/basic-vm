@@ -1,4 +1,4 @@
-use crate::value::Value;
+use crate::value::{ Value, BasicType };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -74,14 +74,18 @@ pub enum Op {
     Imp,
     Pow,
     IntDiv,
-    RestoreData
+    RestoreData,
+    DefineFn,
+    CallUser,
+    GetLocal,
+    ReturnFn,
 }
 
 impl Op {
     pub fn decode(byte: u8) -> Result<Self, String> {
         use Op::*;
 
-        const OPS: [Op; 72] = [
+        const OPS: [Op; 76] = [
             Constant,
             GetGlobal,
             SetGlobal,
@@ -153,7 +157,11 @@ impl Op {
             Imp,
             Pow,
             IntDiv,
-            RestoreData
+            RestoreData,
+            DefineFn,
+            CallUser,
+            GetLocal,
+            ReturnFn,
         ];
 
         OPS.into_iter()
@@ -185,7 +193,10 @@ impl Op {
                 Self::CallString |
                 Self::CallBuiltin |
                 Self::Randomize |
-                Self::RestoreData
+                Self::RestoreData |
+                Self::DefineFn |
+                Self::CallUser |
+                Self::GetLocal
         )
     }
 }
@@ -194,6 +205,14 @@ impl Op {
 pub struct StatementSpan {
     pub start: usize,
     pub end: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct UserFunction {
+    pub slot: usize,
+    pub entry: usize,
+    pub params: Vec<BasicType>,
+    pub result_type: BasicType,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -209,6 +228,9 @@ pub struct Chunk {
     pub arrays: Vec<String>,
     pub on_tables: Vec<(u32, Vec<u32>)>,
     pub statements: Vec<StatementSpan>,
+    pub array_base: usize,
+    pub function_names: Vec<String>,
+    pub functions: Vec<UserFunction>,
 }
 
 impl Chunk {

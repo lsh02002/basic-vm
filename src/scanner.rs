@@ -65,7 +65,14 @@ pub enum Token {
     Imp,
     Caret,
     Backslash,
-    Restore
+    Restore,
+    DefInt,
+    DefSng,
+    DefDbl,
+    DefStr,
+    Option,
+    Base,
+    Def
 }
 
 pub fn scan(source: &str) -> Result<Vec<Token>, String> {
@@ -175,7 +182,10 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                 while i < s.len() && (s[i].is_ascii_alphanumeric() || s[i] == b'_') {
                     i += 1;
                 }
-                if s.get(i) == Some(&b'$') {
+                if matches!(
+                    s.get(i),
+                    Some(b'$' | b'%' | b'!' | b'#')
+                ) {
                     i += 1;
                 }
                 let word = source[start..i].to_ascii_uppercase();
@@ -228,6 +238,13 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                     "EQV" => Eqv,
                     "IMP" => Imp,
                     "RESTORE" => Restore,
+                    "DEFINT" => DefInt,
+                    "DEFSNG" => DefSng,
+                    "DEFDBL" => DefDbl,
+                    "DEFSTR" => DefStr,
+                    "OPTION" => Option,
+                    "BASE" => Base,
+                    "DEF" => Def,
                     _ => Ident(word),
                 }
             }

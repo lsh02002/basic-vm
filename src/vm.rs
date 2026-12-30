@@ -899,6 +899,25 @@ impl Vm {
 
                 self.key_traps[index].mode = KeyMode::Stop;
             }
+            CallString => {
+                let operand = self.arg()?;
+
+                let id = operand >> 8;
+                let argc = operand & 0xFF;
+
+                let start = self.stack.len()
+                    .checked_sub(argc)
+                    .ok_or("Stack underflow")?;
+
+                let args = self.stack.split_off(start);
+
+                let result = crate::string_functions::call(
+                    id,
+                    &args,
+                )?;
+
+                self.stack.push(result);
+            }
             Stop => return Ok(VmStatus::Stopped),
             Halt => return Ok(VmStatus::Halted),
             op @ (Add | Sub | Mul | Div |

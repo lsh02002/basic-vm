@@ -1,6 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 use crate::{chunk::{Chunk, Op}, scanner::{scan, Token}};
 use crate::value::Value;
+use crate::string_functions::{
+    lookup,
+    FUNCTIONS,
+};
 
 pub fn compile(source: &str) -> Result<Chunk, String> {
     // Classic BASIC runs in numeric line order, not physical file order.
@@ -877,6 +881,61 @@ impl Compiler {
 
         Ok(())
     }
+    
+    fn string_function(
+        &mut self,
+        id: usize,
+    ) -> Result<(), String> {
+        let (name, min, max) = FUNCTIONS[id];
+
+        let mut argc = 0usize;
+
+        if self.peek() == &Token::LParen {
+            self.advance();
+
+            if self.peek() != &Token::RParen {
+                loop {
+                    if argc >= max {
+                        return Err(format!(
+                            "Too many arguments for {name}"
+                        ));
+                    }
+
+                    self.expression(1)?;
+
+                    argc += 1;
+
+                    if self.peek() != &Token::Comma {
+                        break;
+                    }
+
+                    self.advance();
+                }
+            }
+
+            self.expect(Token::RParen)?;
+        } else if min != 0 {
+            return Err(format!(
+                "Expected '(' after {name}"
+            ));
+        }
+
+        if argc < min || argc > max {
+            return Err(format!(
+                "Wrong number of arguments for {name}"
+            ));
+        }
+
+        // 상위 비트: 함수 ID
+        // 하위 8비트: 인자 개수
+        let operand = ((id as u32) << 8)
+            | argc as u32;
+
+        self.emit_arg(Op::CallString, operand);
+
+        Ok(())
+    }
+
 
     fn statement(&mut self) -> Result<(), String> {
         use Token::*;
@@ -992,12 +1051,17 @@ impl Compiler {
                 self.emit_arg(Op::Constant, index);
             }
             Ident(name) => {
-                if self.peek() == &LParen {
+                if let Some(id) = lookup(&name) {
+                    self.string_function(id)?;
+                } else if self.peek() == &Token::LParen {
                     let slot = self.array_slot(name)?;
+
                     self.array_args()?;
+
                     self.emit_arg(Op::GetArray, slot);
                 } else {
                     let slot = self.global(name)?;
+
                     self.emit_arg(Op::GetGlobal, slot);
                 }
             }

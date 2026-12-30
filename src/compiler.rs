@@ -151,6 +151,13 @@ impl Compiler {
     }
 
     fn global(&mut self, name: String) -> Result<u32, String> {
+        if crate::builtins::lookup(&name).is_some()
+            || crate::string_functions::lookup(&name).is_some()
+        {
+            return Err(format!(
+                "{name} is a reserved builtin name"
+            ));
+        }
         if let Some(index) = self.globals.get(&name) {
             return Ok(*index);
         }
@@ -315,7 +322,7 @@ impl Compiler {
         let info = self.while_loops.pop().ok_or("WEND without WHILE")?;
 
         // 닫히지 않은 내부 FOR 검사
-        if self.while_loops.last().is_some_and(|f| f.start > info.start) {
+        if self.for_loops.last().is_some_and(|f| f.start > info.start) {
             return Err("expected NEXT before WEND".into());
         }
 
@@ -624,6 +631,14 @@ impl Compiler {
     }
 
     fn array_slot(&mut self, name: String) -> Result<u32, String> {
+        if crate::builtins::lookup(&name).is_some()
+            || crate::string_functions::lookup(&name).is_some()
+        {
+            return Err(format!(
+                "{name} is a reserved builtin name"
+            ));
+        }
+        
         if let Some(index) = self.chunk.arrays.iter().position(|n| n == &name) {
             return Ok(index as u32);
         }
@@ -1012,9 +1027,6 @@ impl Compiler {
 
                 self.emit(op);
                 self.emit_arg(store, slot);
-            }
-            InkeyString => {
-                self.emit(Op::InkeyString);
             }
             Gosub => {
                 let target = self.target()?;

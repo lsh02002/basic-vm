@@ -282,6 +282,9 @@ impl Vm {
 
                     self.print_col = 0;
 
+                    self.screen_row =
+                        (self.screen_row + 1).min(25);
+
                     return Ok(VmStatus::Stopped);
                 }
 
@@ -404,6 +407,9 @@ impl Vm {
                         writeln!(out, "{} {}", line, source).map_err(|e| e.to_string())?;
 
                         self.print_col = 0;
+
+                        self.screen_row =
+                            (self.screen_row + 1).min(25);
                     }
                 }
             }
@@ -878,12 +884,12 @@ impl Vm {
                                 a / b
                             }
 
-                            Eq => bool_num(a == b),
-                            Ne => bool_num(a != b),
-                            Lt => bool_num(a < b),
-                            Le => bool_num(a <= b),
-                            Gt => bool_num(a > b),
-                            Ge => bool_num(a >= b),
+                            Eq => Value::Number(bool_num(a == b)),
+                            Ne => Value::Number(bool_num(a != b)),
+                            Lt => Value::Number(bool_num(a < b)),
+                            Le => Value::Number(bool_num(a <= b)),
+                            Gt => Value::Number(bool_num(a > b)),
+                            Ge => Value::Number(bool_num(a >= b)),
 
                             _ => unreachable!(),
                         })

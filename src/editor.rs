@@ -237,6 +237,13 @@ pub fn repl(dump: bool) -> Result<(), String> {
 
         let result = (|| -> Result<(), String> {
             match command.as_str() {
+                "CLS" => {
+                    write!(out, "\x1b[2J\x1b[H")
+                        .map_err(|e| e.to_string())?;
+
+                    out.flush()
+                        .map_err(|e| e.to_string())?;
+                }
                 "DELETE" => {
                     let (start, end) = parse_range(args)?;
                     editor.delete(start, end);

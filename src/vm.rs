@@ -334,6 +334,140 @@ impl Vm {
                 self.write_text(out, &value)?;
                 self.write_text(out, "\n")?;
             }
+            Locate => {
+                let mask = self.arg()?;
+
+                // 스택이므로 역순으로 pop
+                let cursor = if mask & 0b100 != 0 {
+                    let value = self.pop_number()?;
+
+                    if !value.is_finite() {
+                        return Err("invalid cursor value".into());
+                    }
+
+                    Some(value != 0.0)
+                } else {
+                    None
+                };
+
+                let col = if mask & 0b010 != 0 {
+                    Some(self.pop_screen_position(80)?)
+                } else {
+                    None
+                };
+
+                let row = if mask & 0b001 != 0 {
+                    Some(self.pop_screen_position(25)?)
+                } else {
+                    None
+                };
+
+                // 커서 위치 이동
+                match (row, col) {
+                    (Some(r), Some(c)) => {
+                        write!(out, "\x1b[{r};{c}H")
+                            .map_err(|e| e.to_string())?;
+                    }
+
+                    (Some(r), None) => {
+                        write!(out, "\x1b[{r}d")
+                            .map_err(|e| e.to_string())?;
+                    }
+
+                    (None, Some(c)) => {
+                        write!(out, "\x1b[{c}G")
+                            .map_err(|e| e.to_string())?;
+                    }
+
+                    (None, None) => {}
+                }
+
+                // 기존 TAB/SPC와 출력 위치 동기화
+                if let Some(c) = col {
+                    self.print_col = c as usize - 1;
+                }
+
+                // 커서 표시 여부
+                if let Some(visible) = cursor {
+                    if visible {
+                        write!(out, "\x1b[?25h")
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        write!(out, "\x1b[?25l")
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+
+                out.flush()
+                    .map_err(|e| e.to_string())?;
+            }
+            Cls => {
+                write!(out, "\x1b[2J\x1b[H")
+                    .map_err(|e| e.to_string())?;
+
+                self.print_col = 0;
+
+                out.flush()
+                    .map_err(|e| e.to_string())?;
+            }
+            Color => {
+                const FG: [u8; 16] = [
+                    30, 34, 32, 36,
+                    31, 35, 33, 37,
+                    90, 94, 92, 96,
+                    91, 95, 93, 97,
+                ];
+
+                const BG: [u8; 8] = [
+                    40, 44, 42, 46,
+                    41, 45, 43, 47,
+                ];
+
+                let mask = self.arg()?;
+
+                // 스택이므로 배경색부터 pop
+                let bg = if mask & 0b10 != 0 {
+                    Some(self.pop_color(7)?)
+                } else {
+                    None
+                };
+
+                let fg = if mask & 0b01 != 0 {
+                    Some(self.pop_color(31)?)
+                } else {
+                    None
+                };
+
+                // 인자가 없으면 기본 색상 복구
+                if mask == 0 {
+                    write!(out, "\x1b[0m")
+                        .map_err(|e| e.to_string())?;
+                }
+
+                if let Some(color) = fg {
+                    let blink = if color >= 16 {
+                        5
+                    } else {
+                        25
+                    };
+
+                    write!(
+                        out,
+                        "\x1b[{};{}m",
+                        blink,
+                        FG[color % 16]
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+
+                if let Some(color) = bg {
+                    write!(out, "\x1b[{}m", BG[color])
+                        .map_err(|e| e.to_string())?;
+                }
+
+                out.flush()
+                    .map_err(|e| e.to_string())?;
+            }
             Stop => return Ok(VmStatus::Stopped),
             Halt => return Ok(VmStatus::Halted),
             op @ (Add | Sub | Mul | Div |
@@ -420,6 +554,42 @@ impl Vm {
 
         Ok(())
     }
+
+    fn pop_screen_position(
+        &mut self,
+        max: u32,
+    ) -> Result<u32, String> {
+        let value = self.pop_number()?;
+
+        if !value.is_finite()
+            || value.fract() != 0.0
+            || value < 1.0
+            || value > max as f64
+        {
+            return Err(
+                "illegal screen position".into()
+            );
+        }
+
+        Ok(value as u32)
+    }
+
+   fn pop_color(
+        &mut self,
+        max: usize,
+    ) -> Result<usize, String> {
+        let value = self.pop_number()?;
+
+        if !value.is_finite()
+            || value.fract() != 0.0
+            || value < 0.0
+            || value > max as f64
+        {
+            return Err("illegal color value".into());
+        }
+
+        Ok(value as usize)
+    } 
 }
 
 fn bool_num(value: bool) -> f64 { if value { 1.0 } else { 0.0 } }

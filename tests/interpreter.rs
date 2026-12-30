@@ -265,3 +265,38 @@ fn tab_without_newline() {
 fn print_blank_line() {
     assert_eq!(output("10 PRINT"), "\n");
 }
+
+#[test]
+fn locate_position() {
+    assert_eq!(
+        output("10 LOCATE 5,10"),
+        "\x1b[5;10H"
+    );
+}
+
+#[test]
+fn locate_column() {
+    assert_eq!(
+        output("10 LOCATE ,20"),
+        "\x1b[20G"
+    );
+}
+
+#[test]
+fn locate_cursor() {
+    assert_eq!(
+        output("10 LOCATE ,,0"),
+        "\x1b[?25l"
+    );
+}
+
+#[test]
+fn locate_and_tab() {
+    assert_eq!(
+        output(
+            "10 LOCATE 5,10\n\
+             20 PRINT TAB(12); \"X\""
+        ),
+        "\x1b[5;10H  X\n"
+    );
+}

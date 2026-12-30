@@ -407,6 +407,71 @@ impl Compiler {
         }
     }
 
+    fn locate_statement(&mut self) -> Result<(), String> {
+        let mut mask = 0u32;
+
+        for index in 0..3 {
+            if self.peek() == &Token::Eof {
+                break;
+            }
+
+            // 쉼표가 바로 나오면 해당 인자 생략
+            if self.peek() != &Token::Comma {
+                self.expression(1)?;
+
+                mask |= 1 << index;
+            }
+
+            if self.peek() == &Token::Comma {
+                if index == 2 {
+                    return Err(
+                        "too many LOCATE arguments".into()
+                    );
+                }
+
+                self.advance();
+            } else {
+                break;
+            }
+        }
+
+        self.emit_arg(Op::Locate, mask);
+
+        Ok(())
+    }
+
+    fn color_statement(&mut self) -> Result<(), String> {
+        let mut mask = 0u32;
+
+        for index in 0..2 {
+            if self.peek() == &Token::Eof {
+                break;
+            }
+
+            if self.peek() != &Token::Comma {
+                self.expression(1)?;
+
+                mask |= 1 << index;
+            }
+
+            if self.peek() == &Token::Comma {
+                if index == 1 {
+                    return Err(
+                        "too many COLOR arguments".into()
+                    );
+                }
+
+                self.advance();
+            } else {
+                break;
+            }
+        }
+
+        self.emit_arg(Op::Color, mask);
+
+        Ok(())
+    }
+
     fn statement(&mut self) -> Result<(), String> {
         use Token::*;
         match self.advance() {
@@ -451,9 +516,12 @@ impl Compiler {
 
                 self.emit_arg(Op::SetGlobal, slot);
             }
+            Locate => self.locate_statement()?,
             List => self.list_statement()?,
             Stop => self.emit(Op::Stop),
-            End => self.emit(Op::Halt),            
+            Cls => self.emit(Op::Cls),
+            Color => self.color_statement()?,
+            End => self.emit(Op::Halt),
             other => return Err(format!("expected statement, got {other:?}")),
         }
         self.expect(Eof)

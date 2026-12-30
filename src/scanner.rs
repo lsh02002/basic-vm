@@ -3,9 +3,10 @@ pub enum Token {
     Number(f64), Ident(String), StringLit(String),
     Let, Print, If, Then, Goto, End,
     Plus, Minus, Star, Slash, Eq, Ne, Lt, Le, Gt, Ge,
-    LParen, RParen, Eof, Comma, Semicolon, Tab, Spc,
+    LParen, RParen, Eof, Comma, Semicolon, Tab, Spc, Locate,
     For, To, Step, Next, Input, While, Wend,
-    List, Stop    
+    List, Stop,
+    Cls, Color,
 }
 
 pub fn scan(source: &str) -> Result<Vec<Token>, String> {
@@ -54,8 +55,9 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                     "WHILE" => While, "WEND" => Wend,
                     "LIST" => List,
                     "STOP" => Stop,
-                    "TAB" => Tab,
-                    "SPC" => Spc,
+                    "TAB" => Tab, "SPC" => Spc, "LOCATE" => Locate,
+                    "CLS" => Cls,
+                    "COLOR" => Color,
                     "GOTO" => Goto, "END" => End, _ => Ident(word),                    
                 }
             }

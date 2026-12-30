@@ -619,6 +619,12 @@ impl Compiler {
             InkeyString => {
                 self.emit(Op::InkeyString);
             }
+            InputDollar => {
+                self.expect(LParen)?;
+                self.expression(1)?;
+                self.expect(RParen)?;
+                self.emit(Op::InputDollar);
+            }
             Minus => { self.expression(4)?; self.emit(Op::Neg); }
             Plus => self.expression(4)?,
             LParen => { self.expression(1)?; self.expect(RParen)?; }

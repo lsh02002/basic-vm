@@ -10,6 +10,7 @@ pub enum Token {
     Tron, Troff,
     Swap,
     InkeyString,
+    InputDollar
 }
 
 pub fn scan(source: &str) -> Result<Vec<Token>, String> {
@@ -65,6 +66,7 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                     "TROFF" => Troff,
                     "SWAP" => Swap,
                     "INKEY$" => InkeyString,
+                    "INPUT$" => InputDollar,
                     "GOTO" => Goto, "END" => End, _ => Ident(word),                    
                 }
             }

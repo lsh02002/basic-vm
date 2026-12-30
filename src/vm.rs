@@ -559,6 +559,27 @@ impl Vm {
 
                 self.stack.push(Value::Text(key));
             }
+            InputDollar => {
+                let count = self.pop_number()?;
+
+                if !count.is_finite()
+                    || count.fract() != 0.0
+                    || !(0.0..=255.0).contains(&count)
+                {
+                    return Err(
+                        "illegal INPUT$ length".into()
+                    );
+                }
+
+                out.flush()
+                    .map_err(|e| e.to_string())?;
+
+                let value = self.read_input_chars(
+                    count as usize
+                )?;
+
+                self.stack.push(Value::Text(value));
+            }
             Stop => return Ok(VmStatus::Stopped),
             Halt => return Ok(VmStatus::Halted),
             op @ (Add | Sub | Mul | Div |
@@ -764,6 +785,56 @@ impl Vm {
 
         // 누른 키가 없음
         Ok(String::new())
+    }
+
+    fn read_input_chars(
+        &mut self,
+        count: usize,
+    ) -> Result<String, String> {
+        if count == 0 {
+            return Ok(String::new());
+        }
+
+        self.enter_raw_mode()?;
+
+        let mut result = String::new();
+        let mut length = 0;
+
+        while length < count {
+            // 키 입력이 발생할 때까지 대기
+            if let Event::Key(key) = event::read()
+                .map_err(|e| e.to_string())?
+            {
+                if key.kind == KeyEventKind::Release {
+                    continue;
+                }
+
+                // Ctrl+C 중단 처리
+                if key.modifiers.contains(
+                    KeyModifiers::CONTROL
+                ) && matches!(
+                    key.code,
+                    KeyCode::Char('c' | 'C')
+                ) {
+                    return Err("Interrupted".into());
+                }
+
+                let ch = match key.code {
+                    KeyCode::Char(c) => c,
+                    KeyCode::Enter => '\r',
+                    KeyCode::Tab => '\t',
+                    KeyCode::Esc => '\x1b',
+                    KeyCode::Backspace => '\x08',
+
+                    _ => continue,
+                };
+
+                result.push(ch);
+                length += 1;
+            }
+        }
+
+        Ok(result)
     }
 }
 

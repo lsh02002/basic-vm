@@ -78,7 +78,11 @@ impl PutMode {
     }
 }
 
-pub fn sprite_layout(words: &[i16]) -> Result<(usize, usize, usize), String> {
+pub fn sprite_layout(words: &[i16], bpp: usize) -> Result<(usize, usize, usize), String> {
+    if !matches!(bpp, 1 | 2 | 4) {
+        return Err("invalid sprite bpp".into());
+    }
+
     if words.len() < 2 {
         return Err("invalid sprite header".into());
     }
@@ -86,17 +90,18 @@ pub fn sprite_layout(words: &[i16]) -> Result<(usize, usize, usize), String> {
     let width_bits = words[0] as u16 as usize;
     let height = words[1] as u16 as usize;
 
-    if width_bits == 0 || width_bits % 4 != 0 {
+    if width_bits == 0 || width_bits % bpp != 0 {
         return Err("invalid sprite width".into());
     }
 
-    let width = width_bits / 4;
+    let width = width_bits / bpp;
 
     if width > WIDTH || height == 0 || height > HEIGHT {
         return Err("invalid sprite dimensions".into());
     }
 
-    let row_bytes = (width + 1) / 2;
+    // 화면 모드별 한 행의 바이트 계산
+    let row_bytes = (width * bpp + 7) / 8;
 
     let data_bytes = row_bytes * height;
 
@@ -104,6 +109,14 @@ pub fn sprite_layout(words: &[i16]) -> Result<(usize, usize, usize), String> {
     let word_count = 2 + (data_bytes + 1) / 2;
 
     Ok((width, height, word_count))
+}
+
+pub fn sprite_bpp(mode: u8) -> usize {
+    match mode {
+        1 => 2,
+        2 => 1,
+        _ => 4,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -447,27 +460,30 @@ impl Graphics {
         let width = (right - left + 1) as usize;
         let height = (bottom - top + 1) as usize;
 
-        let row_bytes = (width + 1) / 2;
-        let mut bytes = Vec::with_capacity(4 + row_bytes * height + 1);
+        // 화면 모드별 픽셀당 비트
+        let bpp = sprite_bpp(self.mode as u8);
+        // 한 행의 바이트 수
+        let row_bytes = (width * bpp + 7) / 8;
+        let data_bytes = row_bytes * height;
+        let mut bytes = Vec::with_capacity(4 + data_bytes + 1);
 
         // 스프라이트 헤더
-        bytes.extend_from_slice(&((width * 4) as u16).to_le_bytes());
+        bytes.extend_from_slice(&((width * bpp) as u16).to_le_bytes());
         bytes.extend_from_slice(&(height as u16).to_le_bytes());
+        // 이미지 데이터 공간 확보
+        bytes.resize(4 + data_bytes, 0);
 
-        // 픽셀 데이터를 4bit씩 압축
+        let mask = ((1u16 << bpp) - 1) as u8;
+
+        // 화면 모드에 맞춰 픽셀 압축
         for y in 0..height {
-            for byte_x in 0..row_bytes {
-                let x = byte_x * 2;
+            for x in 0..width {
+                let color = self.point(left + (x as i32), top + (y as i32)) as u8;
+                let bit = x * bpp;
+                let index = 4 + y * row_bytes + bit / 8;
+                let shift = 8 - bpp - (bit % 8);
 
-                let high = self.point(left + (x as i32), top + (y as i32)) as u8;
-
-                let low = if x + 1 < width {
-                    self.point(left + (x as i32) + 1, top + (y as i32)) as u8
-                } else {
-                    0
-                };
-
-                bytes.push(((high & 0x0f) << 4) | (low & 0x0f));
+                bytes[index] |= (color & mask) << shift;
             }
         }
 
@@ -493,13 +509,15 @@ impl Graphics {
         words: &[i16],
         mode: PutMode
     ) -> Result<(), String> {
-        let (width, height, required) = sprite_layout(words)?;
+        let bpp = sprite_bpp(self.mode as u8);
+        let (width, height, required) = sprite_layout(words, bpp)?;
 
         if words.len() < required {
             return Err("sprite array too small".into());
         }
 
-        let row_bytes = (width + 1) / 2;
+        let row_bytes = (width * bpp + 7) / 8;
+        let mask = ((1u16 << bpp) - 1) as u8;
 
         for sy in 0..height {
             for sx in 0..width {
@@ -511,12 +529,22 @@ impl Graphics {
                     continue;
                 }
 
-                let byte_index = sy * row_bytes + sx / 2;
-                let word = words[2 + byte_index / 2] as u16;
-                let byte = if byte_index % 2 == 0 { word as u8 } else { (word >> 8) as u8 };
-                let src = if sx % 2 == 0 { byte >> 4 } else { byte & 0x0f };
+                // 픽셀의 비트 위치
+                let bit = sx * bpp;
+                // 이미지 데이터 내의 바이트 위치
+                let byte_index = sy * row_bytes + bit / 8;
+                // 헤더 2워드 제외 후 데이터 읽기
+                let word_index = 2 + byte_index / 2;
+                let word = *words.get(word_index).ok_or("sprite array too small")?;
+                let bytes = word.to_le_bytes();
+                let byte = bytes[byte_index % 2];
+                // 픽셀 비트 추출
+                let shift = 8 - bpp - (bit % 8);
+                let src = (byte >> shift) & mask;
+                // 현재 화면 픽셀
                 let dst = self.point(dx, dy) as u8;
-                let color = mode.apply(dst, src);
+                // PSET / PRESET / AND / OR / XOR
+                let color = mode.apply(dst, src) & mask;
 
                 self.pset(dx, dy, color);
             }
@@ -1197,5 +1225,29 @@ impl Graphics {
                 self.foreground = 15;
             }
         }
+    }
+
+    pub fn sprite_bits_per_pixel(&self) -> usize {
+        sprite_bpp(self.mode as u8)
+    }
+
+    fn read_sprite_pixel(
+        words: &[i16],
+        row_bytes: usize,
+        bpp: usize,
+        x: usize,
+        y: usize
+    ) -> Result<u8, String> {
+        let bit = x * bpp;
+        // 헤더 4바이트 포함
+        let byte_offset = 4 + y * row_bytes + bit / 8;
+        let word_index = byte_offset / 2;
+        let word = words.get(word_index).ok_or("sprite array too small")?;
+        let bytes = word.to_le_bytes();
+        let byte = bytes[byte_offset % 2];
+        let shift = 8 - bpp - (bit % 8);
+        let mask = ((1u16 << bpp) - 1) as u8;
+
+        Ok((byte >> shift) & mask)
     }
 }

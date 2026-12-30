@@ -26,6 +26,8 @@ pub const FUNCTIONS: &[(&str, usize, usize)] = &[
     ("EOF", 1, 1),
     ("LOF", 1, 1),
     ("LOC", 1, 1),
+
+    ("PEEK", 1, 1),
 ];
 
 pub fn lookup(name: &str) -> Option<usize> {

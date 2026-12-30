@@ -198,6 +198,7 @@ pub fn repl(dump: bool) -> Result<(), String> {
 
     let mut input = stdin.lock();
     let mut out = stdout.lock();
+    let mut exit_requested = false;
 
     loop {
         writeln!(out, "Ok").map_err(|e| e.to_string())?;
@@ -278,6 +279,10 @@ pub fn repl(dump: bool) -> Result<(), String> {
 
                     let status = result?;
 
+                    if status == VmStatus::SystemExit {
+                        exit_requested = true;
+                    }
+
                     if status == VmStatus::Stopped {
                         suspended = Some(vm);
                     }
@@ -291,6 +296,10 @@ pub fn repl(dump: bool) -> Result<(), String> {
                     trace_enabled = vm.trace_enabled();
 
                     let status = result?;
+
+                    if status == VmStatus::SystemExit {
+                        exit_requested = true;
+                    }
 
                     if status == VmStatus::Stopped {
                         suspended = Some(vm);
@@ -336,6 +345,10 @@ pub fn repl(dump: bool) -> Result<(), String> {
 
         if let Err(error) = result {
             writeln!(out, "Error: {error}").map_err(|e| e.to_string())?;
+        }
+
+        if exit_requested {
+            break;
         }
     }
 

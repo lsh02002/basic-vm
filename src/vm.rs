@@ -11,6 +11,17 @@ use crossterm::event::KeyEvent;
 use crate::value::{ Value, BasicType };
 use crate::graphics::{ Graphics, PAGE_COUNT, PutMode, sprite_layout, TEXT_COLS, TEXT_ROWS };
 use crate::fileio::{ FileTable, file_number };
+use crate::music::PlayState;
+
+const MEMORY_SIZE: usize = 1024 * 1024;
+const DEFAULT_SEGMENT: u16 = 0x1000;
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    #[link_name = "Beep"]
+    fn win_beep(frequency: u32, duration: u32) -> i32;
+}
 
 struct BasicArray {
     lower_bound: usize,
@@ -81,6 +92,10 @@ pub struct Vm {
     key_labels: bool,
     custom_keys: [Option<u8>; 6],
     files: FileTable,
+    memory: Vec<u8>,
+    memory_segment: u16,
+    clock_offset: f64,
+    music: PlayState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +103,7 @@ pub enum VmStatus {
     Running,
     Stopped,
     Halted,
+    SystemExit,
 }
 
 impl Drop for Vm {
@@ -149,6 +165,10 @@ impl Vm {
             key_labels: false,
             custom_keys: [None; 6],
             files: FileTable::default(),
+            memory: vec![0; MEMORY_SIZE],
+            memory_segment: DEFAULT_SEGMENT,
+            clock_offset: 0.0,
+            music: PlayState::default(),
         }
     }
 
@@ -339,6 +359,16 @@ impl Vm {
 
                     return Ok(VmStatus::Halted);
                 }
+
+                VmStatus::SystemExit => {
+                    self.files.close_all()?;
+                    self.leave_raw_mode()?;
+                    self.graphics = None;
+
+                    out.flush().map_err(|e| e.to_string())?;
+
+                    return Ok(VmStatus::SystemExit);
+                }
             }
         }
     }
@@ -427,7 +457,6 @@ impl Vm {
 
                 self.write_text(out, &" ".repeat(spaces))?;
             }
-
             PrintSpc => {
                 let n = self.pop_number()?;
 
@@ -437,11 +466,32 @@ impl Vm {
 
                 self.write_text(out, &" ".repeat(n as usize))?;
             }
-
             PrintNewline => {
                 self.write_text(out, "\n")?;
             }
+            PrintUsing => {
+                let operand = self.arg()?;
 
+                let newline = (operand & 1) != 0;
+                let argc = operand >> 1;
+
+                let start = self.stack.len().checked_sub(argc).ok_or("stack underflow")?;
+                let values = self.stack.split_off(start);
+                let pattern = match self.pop()? {
+                    Value::Text(s) => s,
+                    _ => {
+                        return Err("type mismatch".into());
+                    }
+                };
+
+                let text = crate::string_functions::format_using(&pattern, &values)?;
+
+                self.write_text(out, &text)?;
+
+                if newline {
+                    self.write_text(out, "\n")?;
+                }
+            }
             PrintZone => {
                 self.write_text(out, "\t")?;
             }
@@ -928,10 +978,17 @@ impl Vm {
                 let argc = operand & 0xff;
 
                 let start = self.stack.len().checked_sub(argc).ok_or("Stack underflow")?;
-
                 let args = self.stack.split_off(start);
-
-                let result = crate::string_functions::call(id, &args)?;
+                let result = if
+                    crate::string_functions::FUNCTIONS.get(id).is_some_and(|f| f.0 == "TIME$")
+                {
+                    if !args.is_empty() {
+                        return Err("Wrong number of arguments".into());
+                    }
+                    Value::Text(self.time_string())
+                } else {
+                    crate::string_functions::call(id, &args)?
+                };
 
                 self.stack.push(result);
             }
@@ -1525,11 +1582,69 @@ impl Vm {
                 }
                 out.flush().map_err(|e| e.to_string())?;
             }
+            Poke => {
+                let value = self.pop_number()?.round();
+
+                if !value.is_finite() || !(0.0..=255.0).contains(&value) {
+                    return Err("Illegal function call".into());
+                }
+
+                let offset = self.pop_memory_word()?;
+                let address = self.memory_address(offset);
+
+                self.memory[address] = value as u8;
+            }
+            DefSeg => {
+                let mode = self.arg()?;
+
+                if mode == 0 {
+                    self.memory_segment = DEFAULT_SEGMENT;
+                } else {
+                    self.memory_segment = self.pop_memory_word()?;
+                }
+            }
+            Beep => {
+                self.beep(out)?;
+            }
             Stop => {
                 return Ok(VmStatus::Stopped);
             }
             Halt => {
                 return Ok(VmStatus::Halted);
+            }
+            System => {
+                return Ok(VmStatus::SystemExit);
+            }
+            SetTime => {
+                let text = self.pop_text()?;
+                self.set_time_string(&text)?;
+            }
+            PlayMusic => {
+                let value = self.pop()?;
+                let Value::Text(source) = value else {
+                    return Err("type mismatch".into());
+                };
+
+                self.music.play(&source)?;
+            }
+            Sound => {
+                let duration = self.pop_number()?;
+                let frequency = self.pop_number()?;
+
+                // 주파수 검사
+                if !frequency.is_finite() || !(37.0..=32767.0).contains(&frequency) {
+                    return Err("illegal function call".into());
+                }
+
+                // 재생 시간 검사
+                if !duration.is_finite() || !(0.0..=65535.0).contains(&duration) {
+                    return Err("illegal function call".into());
+                }
+
+                // GW-BASIC 클럭 틱 -> 밀리초
+                let ms = ((duration * 1000.0) / 18.2).round() as u64;
+
+                crate::music::play_tone(frequency.round() as u32, ms)?;
             }
             op @ (And | Or | Xor | Eqv | Imp) => {
                 let b = self.pop_integer()?;
@@ -2132,6 +2247,16 @@ impl Vm {
             return Ok(());
         }
 
+        if name == "PEEK" {
+            let offset = self.pop_memory_word()?;
+            let address = self.memory_address(offset);
+            let value = self.memory[address];
+
+            self.stack.push(Value::Number(value as f64));
+
+            return Ok(());
+        }
+
         let mut args = Vec::new();
 
         for _ in 0..argc {
@@ -2147,14 +2272,7 @@ impl Vm {
                 self.random_value(n)?
             }
 
-            "TIMER" => {
-                use chrono::Timelike;
-
-                let now = chrono::Local::now();
-
-                (now.num_seconds_from_midnight() as f64) +
-                    (now.nanosecond() as f64) / 1_000_000_000.0
-            }
+            "TIMER" => self.clock_seconds(),
 
             "POS" => {
                 // print_col은 0부터 시작
@@ -2371,7 +2489,6 @@ impl Vm {
 
     fn read_sprite_words(&self, slot: usize, offset: usize) -> Result<Vec<i16>, String> {
         let array = self.arrays.get(slot).and_then(Option::as_ref).ok_or("array not dimensioned")?;
-
         let values = array.values.get(offset..).ok_or("subscript out of range")?;
 
         if values.len() < 2 {
@@ -2379,8 +2496,11 @@ impl Vm {
         }
 
         let header = [Self::sprite_word(&values[0])?, Self::sprite_word(&values[1])?];
-
-        let (_, _, required) = sprite_layout(&header)?;
+        let bpp = self.graphics
+            .as_ref()
+            .ok_or("illegal function call: graphics required")?
+            .sprite_bits_per_pixel();
+        let (_, _, required) = sprite_layout(&header, bpp)?;
 
         if values.len() < required {
             return Err("sprite array too small".into());
@@ -2577,6 +2697,90 @@ impl Vm {
         let max = self.graphics.as_ref().map_or(15, |g| g.max_color());
 
         self.pop_color(max)
+    }
+
+    fn pop_memory_word(&mut self) -> Result<u16, String> {
+        let n = self.pop_number()?.round();
+
+        if !n.is_finite() || !(-32768.0..=65535.0).contains(&n) {
+            return Err("Illegal function call".into());
+        }
+
+        Ok(n as i32 as u16)
+    }
+
+    fn memory_address(&self, offset: u16) -> usize {
+        let address = (self.memory_segment as usize) * 16 + (offset as usize);
+
+        address & 0xfffff
+    }
+
+    fn beep(&mut self, out: &mut impl Write) -> Result<(), String> {
+        out.flush().map_err(|e| e.to_string())?;
+
+        #[cfg(windows)]
+        {
+            // 800Hz, 150ms
+            let success = unsafe { win_beep(800, 150) };
+
+            if success != 0 {
+                return Ok(());
+            }
+        }
+
+        // 다른 운영체제 또는 Beep 실패 시 터미널 벨
+        write!(out, "\x07").map_err(|e| e.to_string())?;
+        out.flush().map_err(|e| e.to_string())?;
+
+        Ok(())
+    }
+
+    fn host_seconds() -> f64 {
+        use chrono::Timelike;
+
+        let now = chrono::Local::now();
+
+        (now.num_seconds_from_midnight() as f64) + (now.nanosecond() as f64) / 1_000_000_000.0
+    }
+
+    fn clock_seconds(&self) -> f64 {
+        (Self::host_seconds() + self.clock_offset).rem_euclid(86400.0)
+    }
+
+    fn time_string(&self) -> String {
+        let seconds = self.clock_seconds() as u32;
+
+        let hour = seconds / 3600;
+        let minute = (seconds % 3600) / 60;
+        let second = seconds % 60;
+
+        format!("{hour:02}:{minute:02}:{second:02}")
+    }
+
+    fn set_time_string(&mut self, text: &str) -> Result<(), String> {
+        let parts: Vec<&str> = text.trim().split(':').collect();
+
+        if parts.len() != 2 && parts.len() != 3 {
+            return Err("Illegal function call".into());
+        }
+
+        let hour = parts[0].parse::<u32>().map_err(|_| "Illegal function call")?;
+        let minute = parts[1].parse::<u32>().map_err(|_| "Illegal function call")?;
+        let second = if parts.len() == 3 {
+            parts[2].parse::<u32>().map_err(|_| "Illegal function call")?
+        } else {
+            0
+        };
+
+        if hour > 23 || minute > 59 || second > 59 {
+            return Err("Illegal function call".into());
+        }
+
+        let target = (hour * 3600 + minute * 60 + second) as f64;
+
+        self.clock_offset = target - Self::host_seconds();
+
+        Ok(())
     }
 }
 

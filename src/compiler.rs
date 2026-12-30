@@ -210,6 +210,13 @@ impl Compiler {
     }
 
     fn assignment(&mut self, name: String) -> Result<(), String> {
+        if name == "TIME$" {
+            self.expect(Token::Eq)?;
+            self.expression(1)?;
+            self.emit(Op::SetTime);
+
+            return Ok(());
+        }
         let (op, slot) = self.lvalue(name)?;
 
         self.expect(Token::Eq)?;
@@ -406,8 +413,52 @@ impl Compiler {
         Ok(())
     }
 
+    fn print_using_statement(&mut self) -> Result<(), String> {
+        use Token::*;
+
+        self.expect(Using)?;
+        // 출력 형식 문자열
+        self.expression(1)?;
+        self.expect(Semicolon)?;
+
+        let mut argc = 0u32;
+        let mut newline = true;
+
+        loop {
+            // 출력할 값
+            self.expression(1)?;
+            argc += 1;
+
+            match self.peek() {
+                Semicolon | Comma => {
+                    self.advance();
+                    if self.at_statement_end() {
+                        newline = false;
+                        break;
+                    }
+                }
+                Eof | Colon | Else => {
+                    break;
+                }
+                _ => {
+                    return Err("expected PRINT USING separator".into());
+                }
+            }
+        }
+
+        let operand = (argc << 1) | (newline as u32);
+
+        self.emit_arg(Op::PrintUsing, operand);
+
+        Ok(())
+    }
+
     fn print_statement(&mut self) -> Result<(), String> {
         use Token::*;
+
+        if self.peek() == &Token::Using {
+            return self.print_using_statement();
+        }
 
         if self.peek() == &Token::Hash {
             return self.file_print_statement(false);
@@ -1220,6 +1271,54 @@ impl Compiler {
         Ok(())
     }
 
+    fn poke_statement(&mut self) -> Result<(), String> {
+        // 메모리 주소
+        self.expression(1)?;
+
+        self.expect(Token::Comma)?;
+
+        // 저장할 값
+        self.expression(1)?;
+
+        self.emit(Op::Poke);
+
+        Ok(())
+    }
+
+    fn def_seg_statement(&mut self) -> Result<(), String> {
+        if self.at_statement_end() {
+            self.emit_arg(Op::DefSeg, 0);
+
+            return Ok(());
+        }
+
+        self.expect(Token::Eq)?;
+
+        self.expression(1)?;
+
+        self.emit_arg(Op::DefSeg, 1);
+
+        Ok(())
+    }
+
+    fn play_statement(&mut self) -> Result<(), String> {
+        self.expression(1)?;
+        self.emit(Op::PlayMusic);
+
+        Ok(())
+    }
+
+    fn sound_statement(&mut self) -> Result<(), String> {
+        // 주파수
+        self.expression(1)?;
+        self.expect(Token::Comma)?;
+        // 재생 시간
+        self.expression(1)?;
+        self.emit(Op::Sound);
+
+        Ok(())
+    }
+
     fn statement_body(&mut self) -> Result<(), String> {
         use Token::*;
         match self.advance() {
@@ -1256,7 +1355,14 @@ impl Compiler {
             Restore => self.restore_statement()?,
             Key => self.key_statement()?,
             Option => self.option_statement()?,
-            Def => self.def_fn_statement()?,
+            Def => {
+                if self.peek() == &Token::Seg {
+                    self.advance();
+                    self.def_seg_statement()?;
+                } else {
+                    self.def_fn_statement()?;
+                }
+            }
             Window => self.window_statement()?,
             View => self.view_statement()?,
             DefInt => {
@@ -1271,6 +1377,7 @@ impl Compiler {
             DefStr => {
                 self.def_type_statement(BasicType::Text)?;
             }
+            Poke => self.poke_statement()?,
             Input => {
                 let mut show_question = true;
 
@@ -1395,6 +1502,10 @@ impl Compiler {
             Tron => self.emit(Op::Tron),
             Troff => self.emit(Op::Troff),
             End => self.emit(Op::Halt),
+            Beep => self.emit(Op::Beep),
+            System => self.emit(Op::System),
+            Play => self.play_statement()?,
+            Sound => self.sound_statement()?,
             other => {
                 return Err(format!("expected statement, got {other:?}"));
             }

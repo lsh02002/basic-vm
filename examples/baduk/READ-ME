@@ -1,0 +1,28 @@
+		NEMESIS V3.2 Release Notes
+
+
+NEW FILE SUPPORT
+
+When opening or saving files, the function keys are bound to files found on 
+the current path.  The current path is echoed before the filename after
+the FILE: message (and is initially blank).  It can be changed by typing
+a valid path name ending in  ":" or "\" followed by the enter key. An
+empty path name followed by the enter key resets it to the empty path.
+When more than 7 files exist, F8 is shown as F8  More Files.  Pressing
+F8 shows more files bound to F1 ... F7.  Pressing any of F1 .. F7 selects
+the file named.
+
+GRAPHICS FOR LAPTOPS and AT&T MACHINES
+
+Laptops support graphics, typically using CGA mode.  However, lacking color,
+they use black and white, BUT REVERSE THE COLORS!  To get reasonable graphics
+output on a laptop, type NEMESIS x L    The x, being an unrecognized mode,
+lets the computer decide upon the appropriate graphics mode.  The L says this
+is a laptop, and to invert color use on the board.
+
+
+An additional graphics driver has been made available for ATT machines.
+To use it you must run NEMESIS from the same directory in which you put
+the file ATT.BGI from the NEMESIS diskette.  Then type NEMESIS O  (the letter)
+to select that driver.
+

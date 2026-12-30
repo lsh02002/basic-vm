@@ -98,6 +98,13 @@ pub enum Token {
     Kill,
     Name,
     Files,
+    Poke,
+    Seg,
+    Beep,
+    System,
+    Using,
+    Play,
+    Sound,
 }
 
 pub fn scan(source: &str) -> Result<Vec<Token>, String> {
@@ -181,21 +188,52 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                 Number(value as i16 as f64)
             }
             b'0'..=b'9' | b'.' => {
+                // 정수 부분
                 while i < s.len() && s[i].is_ascii_digit() {
                     i += 1;
                 }
+
+                // 소수점 부분
                 if c != b'.' && s.get(i) == Some(&b'.') {
                     i += 1;
+
                     while i < s.len() && s[i].is_ascii_digit() {
                         i += 1;
                     }
                 }
-                let value = source[start..i]
+
+                // 지수 표기법 E / D
+                if matches!(s.get(i), Some(b'E' | b'e' | b'D' | b'd')) {
+                    i += 1;
+
+                    // 지수 부호
+                    if matches!(s.get(i), Some(b'+' | b'-')) {
+                        i += 1;
+                    }
+
+                    let exponent_start = i;
+
+                    // 지수 숫자
+                    while i < s.len() && s[i].is_ascii_digit() {
+                        i += 1;
+                    }
+
+                    if i == exponent_start {
+                        return Err("invalid numeric exponent".into());
+                    }
+                }
+
+                // GW-BASIC D 지수를 Rust E 지수로 변환
+                let literal = source[start..i].replace('D', "E").replace('d', "e");
+
+                let value = literal
                     .parse::<f64>()
-                    .map_err(|_| format!("invalid number at column {}", start + 1))?;
+                    .map_err(|_| { format!("invalid number at column {}", start + 1) })?;
+
                 if !value.is_finite() {
                     return Err("number out of range".into());
                 }
+
                 Number(value)
             }
             b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
@@ -286,6 +324,13 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                     "KILL" => Kill,
                     "NAME" => Name,
                     "FILES" => Files,
+                    "POKE" => Poke,
+                    "SEG" => Seg,
+                    "BEEP" => Beep,
+                    "SYSTEM" => System,
+                    "USING" => Using,
+                    "PLAY" => Play,
+                    "SOUND" => Sound,
                     _ => Ident(word),
                 }
             }

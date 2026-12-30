@@ -108,13 +108,21 @@ pub enum Op {
     KillFile,
     RenameFile,
     FilesList,
+    Poke,
+    DefSeg,
+    Beep,
+    System,
+    SetTime,
+    PrintUsing,
+    PlayMusic,
+    Sound
 }
 
 impl Op {
     pub fn decode(byte: u8) -> Result<Self, String> {
         use Op::*;
 
-        const OPS: [Op; 105] = [
+        const OPS: [Op; 113] = [
             Constant,
             GetGlobal,
             SetGlobal,
@@ -220,6 +228,14 @@ impl Op {
             KillFile,
             RenameFile,
             FilesList,
+            Poke,
+            DefSeg,
+            Beep,
+            System,
+            SetTime,
+            PrintUsing,
+            PlayMusic,
+            Sound,
         ];
 
         OPS.into_iter()
@@ -271,7 +287,9 @@ impl Op {
                 Self::OpenFile |
                 Self::FileWrite |
                 Self::FileFinish |
-                Self::FileRead
+                Self::FileRead |
+                Self::DefSeg |
+                Self::PrintUsing
         )
     }
 }

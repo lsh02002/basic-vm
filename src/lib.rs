@@ -7,6 +7,7 @@ pub mod string_functions;
 pub mod builtins;
 pub mod graphics;
 pub mod fileio;
+pub mod music;
 pub mod vm;
 
 pub fn interpret(source: &str, out: &mut impl std::io::Write) -> Result<(), String> {

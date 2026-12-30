@@ -30,13 +30,18 @@ pub enum Op {
     Gosub,
     Return,
     OnGosub,
+    OnKeyGosub,
+    ClearKeyHandler,
+    KeyOn,
+    KeyOff,
+    KeyStop,
 }
 
 impl Op {
     pub fn decode(byte: u8) -> Result<Self, String> {
         use Op::*;
 
-        const OPS: [Op; 53] = [
+        const OPS: [Op; 58] = [
             Constant, GetGlobal, SetGlobal,
             Add, Sub, Mul, Div, Neg,
             Eq, Ne, Lt, Le, Gt, Ge,
@@ -63,6 +68,11 @@ impl Op {
             Gosub,
             Return,
             OnGosub,
+            OnKeyGosub,
+            ClearKeyHandler,
+            KeyOn,
+            KeyOff,
+            KeyStop,
         ];
 
         OPS.into_iter()
@@ -90,6 +100,7 @@ impl Op {
                 | Self::ResumeAt
                 | Self::Gosub                
                 | Self::OnGosub
+                | Self::OnKeyGosub
         )
     }
 }

@@ -19,6 +19,8 @@ pub enum Token {
     Resume,
     Gosub,
     Return,
+    Key,
+    Off
 }
 
 pub fn scan(source: &str) -> Result<Vec<Token>, String> {
@@ -83,6 +85,8 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                     "RESUME" => Resume,
                     "GOSUB" => Gosub,
                     "RETURN" => Return,
+                    "KEY" => Key,
+                    "OFF" => Off,
                     "GOTO" => Goto, "END" => End, _ => Ident(word),                    
                 }
             }

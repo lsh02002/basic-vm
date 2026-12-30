@@ -718,8 +718,27 @@ impl Compiler {
         Ok(())
     }
 
-    fn on_statement(&mut self) -> Result<(), String> {
-        // ON ERROR GOTO
+    fn on_statement(&mut self) -> Result<(), String> {        
+        if self.peek() == &Token::Key {
+            self.advance();
+
+            self.key_number_expr()?;
+            self.expect(Token::Gosub)?;
+
+            let target = self.target()?;
+
+            if target == 0 {
+                self.emit(Op::ClearKeyHandler);
+            } else {
+                self.emit_line_target(
+                    Op::OnKeyGosub,
+                    target,
+                );
+            }
+
+            return Ok(());
+        }
+
         if self.peek() == &Token::Error {
             self.advance();
             self.expect(Token::Goto)?;
@@ -831,6 +850,34 @@ impl Compiler {
         Ok(())
     }
 
+    fn key_number_expr(&mut self) -> Result<(), String> {
+        self.expect(Token::LParen)?;
+        self.expression(1)?;
+        self.expect(Token::RParen)?;
+
+        Ok(())
+    }
+
+    fn key_statement(&mut self) -> Result<(), String> {
+        self.key_number_expr()?;
+
+        let op = match self.advance() {
+            Token::On => Op::KeyOn,
+            Token::Off => Op::KeyOff,
+            Token::Stop => Op::KeyStop,
+
+            other => {
+                return Err(format!(
+                    "expected ON, OFF or STOP, got {other:?}"
+                ));
+            }
+        };
+
+        self.emit(op);
+
+        Ok(())
+    }
+
     fn statement(&mut self) -> Result<(), String> {
         use Token::*;
         match self.advance() {
@@ -865,6 +912,7 @@ impl Compiler {
             Dim => self.dim_statement()?,
             On => self.on_statement()?,
             Resume => self.resume_statement()?,
+            Key => self.key_statement()?,
             Input => {
                 let mut show_question = true;
 

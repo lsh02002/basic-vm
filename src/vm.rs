@@ -12,6 +12,9 @@ use crossterm::{
         disable_raw_mode,
     },
 };
+use std::collections::VecDeque;
+use std::io::IsTerminal;
+use crossterm::event::KeyEvent;
 
 struct BasicArray {
     dimensions: Vec<usize>,
@@ -23,6 +26,27 @@ struct ErrorFrame {
     retry: usize,
     next: usize,
     message: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum KeyMode {
+    #[default]
+    Off,
+    On,
+    Stop,
+}
+
+#[derive(Clone, Copy, Default)]
+struct KeyTrap {
+    target: Option<usize>,
+    mode: KeyMode,
+    pending: bool,
+    active: bool,
+}
+
+struct ReturnFrame {
+    ip: usize,
+    key: Option<usize>,
 }
 
 pub struct Vm {
@@ -37,7 +61,9 @@ pub struct Vm {
     arrays: Vec<Option<BasicArray>>,
     error_handler: Option<usize>,
     error_frame: Option<ErrorFrame>,
-    return_stack: Vec<usize>,
+    return_stack: Vec<ReturnFrame>,
+    key_traps: [KeyTrap; 14],
+    key_queue: VecDeque<KeyEvent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +133,8 @@ impl Vm {
             error_handler: None,
             error_frame: None,
             return_stack: Vec::new(),
+            key_traps: [KeyTrap::default(); 14],
+            key_queue: VecDeque::new(),
         }
     }
 
@@ -178,6 +206,14 @@ impl Vm {
         out: &mut impl Write,
     ) -> Result<VmStatus, String> {
         loop {
+            let is_line_start = self.ip == 0
+                || self.chunk.lines.get(self.ip)
+                    != self.chunk.lines.get(self.ip - 1);
+
+            if is_line_start && self.stack.is_empty() {
+                self.poll_key_traps()?;
+            }
+
             let offset = self.ip;
 
             if self.trace_enabled {
@@ -814,10 +850,54 @@ impl Vm {
             }
 
             Return => {
-                let target = self.return_stack
+                let frame = self.return_stack
                     .pop()
                     .ok_or("RETURN without GOSUB")?;
-                self.jump(target)?;
+
+                self.jump(frame.ip)?;
+
+                if let Some(index) = frame.key {
+                    let trap = &mut self.key_traps[index];
+
+                    trap.active = false;
+
+                    if trap.mode != KeyMode::Off {
+                        trap.mode = KeyMode::On;
+                    }
+                }
+            }
+            OnKeyGosub => {
+                let target = self.arg()?;
+                let index = self.pop_key_index()?;
+
+                self.key_traps[index].target = Some(target);
+                self.key_traps[index].pending = false;
+            }
+
+            ClearKeyHandler => {
+                let index = self.pop_key_index()?;
+
+                self.key_traps[index].target = None;
+                self.key_traps[index].pending = false;
+            }
+
+            KeyOn => {
+                let index = self.pop_key_index()?;
+
+                self.key_traps[index].mode = KeyMode::On;
+            }
+
+            KeyOff => {
+                let index = self.pop_key_index()?;
+
+                self.key_traps[index].mode = KeyMode::Off;
+                self.key_traps[index].pending = false;
+            }
+
+            KeyStop => {
+                let index = self.pop_key_index()?;
+
+                self.key_traps[index].mode = KeyMode::Stop;
             }
             Stop => return Ok(VmStatus::Stopped),
             Halt => return Ok(VmStatus::Halted),
@@ -978,51 +1058,30 @@ impl Vm {
     }
 
     fn read_inkey(&mut self) -> Result<String, String> {
-        self.enter_raw_mode()?;
+        while let Some(key) = self.next_input_key(false)? {
+            let value = match key.code {
+                KeyCode::Char(c) => c.to_string(),
 
-        while event::poll(Duration::ZERO)
-            .map_err(|e| e.to_string())?
-        {
-            if let Event::Key(key) = event::read()
-                .map_err(|e| e.to_string())?
-            {
-                // 키를 떼는 이벤트 무시
-                if key.kind == KeyEventKind::Release {
-                    continue;
+                KeyCode::Enter => "\r".into(),
+                KeyCode::Esc => "\x1b".into(),
+                KeyCode::Backspace => "\x08".into(),
+                KeyCode::Tab => "\t".into(),
+
+                KeyCode::Up    => "\0H".into(),
+                KeyCode::Down  => "\0P".into(),
+                KeyCode::Left  => "\0K".into(),
+                KeyCode::Right => "\0M".into(),
+
+                KeyCode::F(n) if (1..=10).contains(&n) => {
+                    format!("\0{}", char::from(58 + n))
                 }
 
-                // Ctrl+C로 프로그램 중단
-                if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && matches!(
-                        key.code,
-                        KeyCode::Char('c' | 'C')
-                    )
-                {
-                    return Err("Interrupted".into());
-                }
+                _ => continue,
+            };
 
-                let value = match key.code {
-                    KeyCode::Char(c) => c.to_string(),
-
-                    KeyCode::Enter => "\r".into(),
-                    KeyCode::Esc => "\x1b".into(),
-                    KeyCode::Backspace => "\x08".into(),
-                    KeyCode::Tab => "\t".into(),
-
-                    // DOS 확장 키 코드
-                    KeyCode::Up    => "\0H".into(),
-                    KeyCode::Down  => "\0P".into(),
-                    KeyCode::Left  => "\0K".into(),
-                    KeyCode::Right => "\0M".into(),
-
-                    _ => continue,
-                };
-
-                return Ok(value);
-            }
+            return Ok(value);
         }
 
-        // 누른 키가 없음
         Ok(String::new())
     }
 
@@ -1030,47 +1089,24 @@ impl Vm {
         &mut self,
         count: usize,
     ) -> Result<String, String> {
-        if count == 0 {
-            return Ok(String::new());
-        }
-
-        self.enter_raw_mode()?;
-
         let mut result = String::new();
-        let mut length = 0;
 
-        while length < count {
-            // 키 입력이 발생할 때까지 대기
-            if let Event::Key(key) = event::read()
-                .map_err(|e| e.to_string())?
-            {
-                if key.kind == KeyEventKind::Release {
-                    continue;
-                }
+        while result.chars().count() < count {
+            let Some(key) = self.next_input_key(true)? else {
+                continue;
+            };
 
-                // Ctrl+C 중단 처리
-                if key.modifiers.contains(
-                    KeyModifiers::CONTROL
-                ) && matches!(
-                    key.code,
-                    KeyCode::Char('c' | 'C')
-                ) {
-                    return Err("Interrupted".into());
-                }
+            let ch = match key.code {
+                KeyCode::Char(c) => c,
+                KeyCode::Enter => '\r',
+                KeyCode::Tab => '\t',
+                KeyCode::Esc => '\x1b',
+                KeyCode::Backspace => '\x08',
 
-                let ch = match key.code {
-                    KeyCode::Char(c) => c,
-                    KeyCode::Enter => '\r',
-                    KeyCode::Tab => '\t',
-                    KeyCode::Esc => '\x1b',
-                    KeyCode::Backspace => '\x08',
+                _ => continue,
+            };
 
-                    _ => continue,
-                };
-
-                result.push(ch);
-                length += 1;
-            }
+            result.push(ch);
         }
 
         Ok(result)
@@ -1175,9 +1211,167 @@ impl Vm {
 
         self.jump(target)?;
 
-        self.return_stack.push(return_ip);
+        self.return_stack.push(ReturnFrame {
+            ip: return_ip,
+            key: None,
+        });
 
         Ok(())
+    }
+
+    fn pop_key_index(&mut self) -> Result<usize, String> {
+        let n = self.pop_number()?;
+
+        if !n.is_finite()
+            || n.fract() != 0.0
+            || !(1.0..=14.0).contains(&n)
+        {
+            return Err("Illegal key number".into());
+        }
+
+        Ok(n as usize - 1)
+    }
+
+    fn key_index(code: KeyCode) -> Option<usize> {
+        match code {
+            KeyCode::F(n) if (1..=10).contains(&n) => {
+                Some(n as usize - 1)
+            }
+
+            KeyCode::Up    => Some(10),
+            KeyCode::Left  => Some(11),
+            KeyCode::Right => Some(12),
+            KeyCode::Down  => Some(13),
+
+            _ => None,
+        }
+    }
+
+    fn read_terminal_key(
+        &mut self,
+        blocking: bool,
+    ) -> Result<Option<KeyEvent>, String> {
+        self.enter_raw_mode()?;
+
+        loop {
+            if !blocking
+                && !event::poll(Duration::ZERO)
+                    .map_err(|e| e.to_string())?
+            {
+                return Ok(None);
+            }
+
+            if let Event::Key(key) = event::read()
+                .map_err(|e| e.to_string())?
+            {
+                if key.kind == KeyEventKind::Release {
+                    continue;
+                }
+
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && matches!(key.code, KeyCode::Char('c' | 'C'))
+                {
+                    return Err("Interrupted".into());
+                }
+
+                return Ok(Some(key));
+            }
+        }
+    }
+
+    fn record_key_trap(&mut self, key: &KeyEvent) -> bool {
+        // 오류 처리 중에는 키 이벤트를 발생시키지 않음
+        if self.error_frame.is_some() {
+            return false;
+        }
+
+        let Some(index) = Self::key_index(key.code) else {
+            return false;
+        };
+
+        let trap = &mut self.key_traps[index];
+
+        if trap.target.is_none() || trap.mode == KeyMode::Off {
+            return false;
+        }
+
+        trap.pending = true;
+
+        true
+    }
+
+    fn poll_key_traps(&mut self) -> Result<(), String> {
+        if self.error_frame.is_some() {
+            return Ok(());
+        }
+
+        let enabled = self.key_traps.iter().any(|trap| {
+            trap.target.is_some() && trap.mode != KeyMode::Off
+        });
+
+        if !enabled || !io::stdin().is_terminal() {
+            return Ok(());
+        }
+
+        // 키보드 이벤트 확인
+        for _ in 0..32 {
+            let Some(key) = self.read_terminal_key(false)? else {
+                break;
+            };
+
+            if !self.record_key_trap(&key) {
+                self.key_queue.push_back(key);
+            }
+        }
+
+        // 실행 가능한 이벤트 찾기
+        for index in 0..self.key_traps.len() {
+            let trap = self.key_traps[index];
+
+            if trap.mode != KeyMode::On
+                || !trap.pending
+                || trap.active
+            {
+                continue;
+            }
+
+            if let Some(target) = trap.target {
+                let return_ip = self.ip;
+
+                self.jump(target)?;
+
+                self.return_stack.push(ReturnFrame {
+                    ip: return_ip,
+                    key: Some(index),
+                });
+
+                self.key_traps[index].pending = false;
+                self.key_traps[index].active = true;
+
+                break;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn next_input_key(
+        &mut self,
+        blocking: bool,
+    ) -> Result<Option<KeyEvent>, String> {
+        if let Some(key) = self.key_queue.pop_front() {
+            return Ok(Some(key));
+        }
+
+        loop {
+            let Some(key) = self.read_terminal_key(blocking)? else {
+                return Ok(None);
+            };
+
+            if !self.record_key_trap(&key) {
+                return Ok(Some(key));
+            }
+        }
     }
 }
 

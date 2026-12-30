@@ -640,6 +640,32 @@ impl Vm {
 
                 let mask = self.arg()?;
 
+                if self.graphics.as_ref().is_some_and(|g| g.mode == 1) {
+                    // SCREEN 1의 두 번째 인자는 팔레트 번호
+                    let palette = if (mask & 2) != 0 {
+                        Some(self.pop_color(255)? as u8)
+                    } else {
+                        None
+                    };
+
+                    // 첫 번째 인자는 배경색
+                    let background = if (mask & 1) != 0 {
+                        Some(self.pop_color(15)? as u8)
+                    } else {
+                        None
+                    };
+
+                    let graphics = self.graphics.as_mut().ok_or("graphics unavailable")?;
+
+                    if mask == 0 {
+                        graphics.set_cga_color(Some(0), Some(1));
+                    } else {
+                        graphics.set_cga_color(background, palette);
+                    }
+
+                    return Ok(VmStatus::Running);
+                }
+
                 if self.graphics.is_some() {
                     let bg = if (mask & 0b10) != 0 {
                         Some(self.pop_color(15)? as u8)
@@ -1004,7 +1030,7 @@ impl Vm {
 
             op @ (Pset | Preset) => {
                 let has_color = self.arg()? != 0;
-                let color = if has_color { Some(self.pop_color(15)? as u8) } else { None };
+                let color = if has_color { Some(self.pop_graphics_color()? as u8) } else { None };
                 let y = self.pop_graphics_int()?;
                 let x = self.pop_graphics_int()?;
                 let graphics = self.graphics
@@ -1042,7 +1068,11 @@ impl Vm {
                 };
 
                 // 색상
-                let color = if (flags & 1) != 0 { Some(self.pop_color(15)? as u8) } else { None };
+                let color = if (flags & 1) != 0 {
+                    Some(self.pop_graphics_color()? as u8)
+                } else {
+                    None
+                };
 
                 let y2 = self.pop_graphics_int()?;
                 let x2 = self.pop_graphics_int()?;
@@ -1080,7 +1110,11 @@ impl Vm {
                 let aspect = if (mask & 8) != 0 { self.pop_number()? } else { 1.0 };
                 let end = if (mask & 4) != 0 { self.pop_number()? } else { std::f64::consts::TAU };
                 let start = if (mask & 2) != 0 { self.pop_number()? } else { 0.0 };
-                let color = if (mask & 1) != 0 { Some(self.pop_color(15)? as u8) } else { None };
+                let color = if (mask & 1) != 0 {
+                    Some(self.pop_graphics_color()? as u8)
+                } else {
+                    None
+                };
                 let radius = self.pop_number()?;
 
                 let y = self.pop_graphics_int()?;
@@ -1093,8 +1127,16 @@ impl Vm {
             }
             Paint => {
                 let mask = self.arg()?;
-                let border = if (mask & 2) != 0 { Some(self.pop_color(15)? as u8) } else { None };
-                let color = if (mask & 1) != 0 { Some(self.pop_color(15)? as u8) } else { None };
+                let border = if (mask & 2) != 0 {
+                    Some(self.pop_graphics_color()? as u8)
+                } else {
+                    None
+                };
+                let color = if (mask & 1) != 0 {
+                    Some(self.pop_graphics_color()? as u8)
+                } else {
+                    None
+                };
 
                 let y = self.pop_graphics_int()?;
                 let x = self.pop_graphics_int()?;
@@ -1288,12 +1330,13 @@ impl Vm {
                     graphics.reset_view();
                 } else {
                     let border = if (flags & 8) != 0 {
-                        Some(self.pop_color(15)? as u8)
+                        Some(self.pop_graphics_color()? as u8)
                     } else {
                         None
                     };
+
                     let fill = if (flags & 4) != 0 {
-                        Some(self.pop_color(15)? as u8)
+                        Some(self.pop_graphics_color()? as u8)
                     } else {
                         None
                     };
@@ -2254,19 +2297,13 @@ impl Vm {
                 self.graphics = None;
             }
 
-            7 => {
-                let active = args[2].unwrap_or(
-                    self.graphics.as_ref().map_or(0, |g| g.active_page as i32)
-                );
+            1 | 7 => {
+                let current = self.graphics.as_ref().filter(|g| g.mode == mode);
+                let active = args[2].unwrap_or(current.map_or(0, |g| g.active_page as i32));
+                let visible = args[3].unwrap_or(current.map_or(0, |g| g.visible_page as i32));
+                let pages = if mode == 1 { 1 } else { PAGE_COUNT };
 
-                let visible = args[3].unwrap_or(
-                    self.graphics.as_ref().map_or(0, |g| g.visible_page as i32)
-                );
-
-                if
-                    !(0..PAGE_COUNT as i32).contains(&active) ||
-                    !(0..PAGE_COUNT as i32).contains(&visible)
-                {
+                if !(0..pages as i32).contains(&active) || !(0..pages as i32).contains(&visible) {
                     return Err("illegal screen page".into());
                 }
 
@@ -2275,10 +2312,9 @@ impl Vm {
                 }
 
                 let graphics = self.graphics.as_mut().ok_or("graphics unavailable")?;
-
+                graphics.set_mode(mode);
                 graphics.active_page = active as usize;
                 graphics.visible_page = visible as usize;
-
                 graphics.present()?;
             }
 
@@ -2287,7 +2323,7 @@ impl Vm {
             }
         }
 
-        self.text_width = if mode == 7 { TEXT_COLS } else { 80 };
+        self.text_width = if mode == 1 || mode == 7 { TEXT_COLS } else { 80 };
         self.print_col = 0;
         self.screen_row = 1;
 
@@ -2535,6 +2571,12 @@ impl Vm {
 
             _ => Err("Type mismatch".into()),
         }
+    }
+
+    fn pop_graphics_color(&mut self) -> Result<usize, String> {
+        let max = self.graphics.as_ref().map_or(15, |g| g.max_color());
+
+        self.pop_color(max)
     }
 }
 

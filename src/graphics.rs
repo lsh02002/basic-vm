@@ -41,6 +41,8 @@ pub struct Graphics {
     key_events: VecDeque<KeyEvent>,
     pub view: ViewRect,
     pub world: Option<WorldRect>,
+
+    pub mode: i32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -174,6 +176,8 @@ impl Graphics {
             key_events: VecDeque::new(),
             view: ViewRect::default(),
             world: None,
+
+            mode: 7,
         })
     }
 
@@ -183,8 +187,9 @@ impl Graphics {
         }
 
         let offset = (y as usize) * WIDTH + (x as usize);
+        let mask = self.max_color() as u8;
 
-        self.pages[self.active_page][offset] = color & 15;
+        self.pages[self.active_page][offset] = color & mask;
     }
 
     pub fn pset(&mut self, x: i32, y: i32, color: u8) {
@@ -1134,5 +1139,63 @@ impl Graphics {
         }
 
         Ok(())
+    }
+
+    pub fn max_color(&self) -> usize {
+        if self.mode == 1 { 3 } else { 15 }
+    }
+
+    pub fn set_cga_color(&mut self, background: Option<u8>, palette: Option<u8>) {
+        if let Some(bg) = background {
+            self.palette[0] = PALETTE[(bg & 15) as usize];
+        }
+
+        if let Some(palette) = palette {
+            if (palette & 1) == 0 {
+                self.palette[1] = PALETTE[2];
+                self.palette[2] = PALETTE[4];
+                self.palette[3] = PALETTE[6];
+            } else {
+                self.palette[1] = PALETTE[3];
+                self.palette[2] = PALETTE[5];
+                self.palette[3] = PALETTE[15];
+            }
+        }
+
+        self.foreground = 3;
+        self.background = 0;
+    }
+
+    pub fn set_mode(&mut self, mode: i32) {
+        if self.mode == mode {
+            return;
+        }
+
+        self.mode = mode;
+
+        self.active_page = 0;
+        self.visible_page = 0;
+
+        self.view = ViewRect::default();
+        self.world = None;
+        self.last_point = (160, 100);
+        self.palette = PALETTE;
+
+        for page in &mut self.pages {
+            page.fill(0);
+        }
+
+        self.background = 0;
+
+        match mode {
+            1 => {
+                self.foreground = 3;
+                self.set_cga_color(Some(0), Some(1));
+            }
+
+            _ => {
+                self.foreground = 15;
+            }
+        }
     }
 }

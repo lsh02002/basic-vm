@@ -196,10 +196,11 @@ impl Vm {
         out: &mut impl Write
     ) -> Result<VmStatus, String> {
         loop {
-            let is_line_start =
-                self.ip == 0 || self.chunk.lines.get(self.ip) != self.chunk.lines.get(self.ip - 1);
+            let is_statement_start = self.chunk.statements
+                .binary_search_by_key(&self.ip, |statement| statement.start)
+                .is_ok();
 
-            if is_line_start && self.stack.is_empty() {
+            if is_statement_start && self.stack.is_empty() {
                 self.poll_key_traps()?;
             }
 
@@ -857,11 +858,98 @@ impl Vm {
 
                 return Err(format!("BASIC error {code}"));
             }
+            RestoreData => {
+                let index = self.arg()?;
+
+                if index > self.chunk.data.len() {
+                    return Err(
+                        "invalid DATA position".into()
+                    );
+                }
+
+                self.data_ptr = index;
+            }
             Stop => {
                 return Ok(VmStatus::Stopped);
             }
             Halt => {
                 return Ok(VmStatus::Halted);
+            }
+            op @ (And | Or | Xor | Eqv | Imp) => {
+                let b = self.pop_integer()?;
+                let a = self.pop_integer()?;
+
+                let result: i16 = match op {
+                    And => a & b,
+
+                    Or => a | b,
+
+                    Xor => a ^ b,
+
+                    Eqv => !(a ^ b),
+
+                    Imp => !a | b,
+
+                    _ => unreachable!(),
+                };
+
+                self.stack.push(Value::Number(result as f64));
+            }
+            Not => {
+                let a = self.pop_integer()?;
+                let result = !a;
+                self.stack.push(Value::Number(result as f64));
+            }
+            Pow => {
+                let b = self.pop_number()?;
+                let a = self.pop_number()?;
+
+                if !a.is_finite() || !b.is_finite() {
+                    return Err("Overflow".into());
+                }
+
+                // 0의 음수 제곱
+                if a == 0.0 && b < 0.0 {
+                    return Err("division by zero".into());
+                }
+
+                // 음수의 소수 제곱
+                if a < 0.0 && b.fract() != 0.0 {
+                    return Err("Illegal function call".into());
+                }
+
+                let result = a.powf(b);
+
+                if result.is_nan() {
+                    return Err("Illegal function call".into());
+                }
+
+                if !result.is_finite() {
+                    return Err("Overflow".into());
+                }
+
+                self.stack.push(Value::Number(result));
+            }
+            op @ (Mod | IntDiv) => {
+                let b = self.pop_integer()?;
+                let a = self.pop_integer()?;
+
+                if b == 0 {
+                    return Err("division by zero".into());
+                }
+
+                let result = match op {
+                    IntDiv => { a.checked_div(b).ok_or("Overflow")? }
+
+                    Mod => {
+                        // i16 최소값 연산 중 오버플로 방지
+                        ((a as i32) % (b as i32)) as i16
+                    }
+
+                    _ => unreachable!(),
+                };
+
+                self.stack.push(Value::Number(result as f64));
             }
             op @ (Add | Sub | Mul | Div | Eq | Ne | Lt | Le | Gt | Ge) => {
                 let rhs = self.pop()?;
@@ -1086,26 +1174,21 @@ impl Vm {
     }
 
     fn make_error_frame(&self, offset: usize, message: String) -> ErrorFrame {
-        let line = self.chunk.lines[offset];
+        let line = self.chunk.lines.get(offset).copied().unwrap_or(0);
 
-        let mut retry = offset;
+        // 중첩 IF 등의 경우 가장 안쪽 문장 선택
+        let statement = self.chunk.statements
+            .iter()
+            .filter(|s| { offset >= s.start && offset < s.end })
+            .max_by_key(|s| s.start);
 
-        // 현재 BASIC 행의 시작 주소
-        while retry > 0 && self.chunk.lines[retry - 1] == line {
-            retry -= 1;
-        }
+        let (retry, next) = match statement {
+            Some(s) => { (s.start, s.end) }
 
-        // 다음 BASIC 행의 시작 주소
-        let mut next = offset + 1;
+            None => { (offset, self.chunk.code.len() - 1) }
+        };
 
-        while next < self.chunk.lines.len() && self.chunk.lines[next] == line {
-            next += 1;
-        }
-
-        // 마지막 행이면 implicit HALT로 이동
-        if next >= self.chunk.code.len() {
-            next = self.chunk.code.len() - 1;
-        }
+        let next = next.min(self.chunk.code.len() - 1);
 
         ErrorFrame {
             line,
@@ -1370,8 +1453,18 @@ impl Vm {
 
         Ok(())
     }
+
+    fn pop_integer(&mut self) -> Result<i16, String> {
+        let n = self.pop_number()?.round();
+
+        if !n.is_finite() || !(-32768.0..=32767.0).contains(&n) {
+            return Err("Overflow".into());
+        }
+
+        Ok(n as i16)
+    }
 }
 
 fn bool_num(value: bool) -> f64 {
-    if value { 1.0 } else { 0.0 }
+    if value { -1.0 } else { 0.0 }
 }

@@ -54,6 +54,18 @@ pub enum Token {
     Key,
     Off,
     Randomize,
+    Colon,
+    Else,
+    And,
+    Or,
+    Xor,
+    Mod,
+    Not,
+    Eqv,
+    Imp,
+    Caret,
+    Backslash,
+    Restore
 }
 
 pub fn scan(source: &str) -> Result<Vec<Token>, String> {
@@ -79,6 +91,8 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
             b'(' => LParen,
             b')' => RParen,
             b'=' => Eq,
+            b'^' => Caret,
+            b'\\' => Backslash,
             b'<' =>
                 match s.get(i) {
                     Some(b'=') => {
@@ -99,6 +113,46 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
             }
             b',' => Comma,
             b';' => Semicolon,
+            b':' => Colon,
+            b'&' => {
+                let radix = match s.get(i) {
+                    Some(b'H' | b'h') => {
+                        i += 1;
+                        16
+                    }
+
+                    Some(b'O' | b'o') => {
+                        i += 1;
+                        8
+                    }
+
+                    // &77 형식도 8진수로 처리
+                    _ => 8,
+                };
+
+                let begin = i;
+
+                while i < s.len()
+                    && (s[i] as char).is_digit(radix)
+                {
+                    i += 1;
+                }
+
+                if begin == i {
+                    return Err(format!(
+                        "expected numeric literal at column {}",
+                        start + 1
+                    ));
+                }
+
+                let value = u16::from_str_radix(
+                    &source[begin..i],
+                    radix,
+                ).map_err(|_| "numeric literal overflow")?;
+
+                // 16비트 부호 있는 정수로 변환
+                Number(value as i16 as f64)
+            }
             b'0'..=b'9' | b'.' => {
                 while i < s.len() && s[i].is_ascii_digit() {
                     i += 1;
@@ -165,6 +219,15 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                     "RANDOMIZE" => Randomize,
                     "GOTO" => Goto,
                     "END" => End,
+                    "ELSE" => Else,
+                    "AND" => And,
+                    "OR" => Or,
+                    "XOR" => Xor,
+                    "MOD" => Mod,
+                    "NOT" => Not,
+                    "EQV" => Eqv,
+                    "IMP" => Imp,
+                    "RESTORE" => Restore,
                     _ => Ident(word),
                 }
             }

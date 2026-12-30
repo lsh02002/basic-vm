@@ -2,6 +2,7 @@ use std::collections::{ BTreeMap, HashMap };
 use crate::{ chunk::{ Chunk, Op }, scanner::{ scan, Token } };
 use crate::value::Value;
 use crate::string_functions::{ FUNCTIONS };
+use crate::chunk::StatementSpan;
 
 pub fn compile(source: &str) -> Result<Chunk, String> {
     // Classic BASIC runs in numeric line order, not physical file order.
@@ -46,9 +47,14 @@ pub fn compile(source: &str) -> Result<Chunk, String> {
         compiler.line = line;
         let address = compiler.address()?;
         compiler.labels.insert(line, address);
+        // BASIC 행 번호에 해당하는 DATA 시작 위치
+        compiler.data_labels.insert(
+            line,
+            compiler.chunk.data.len(),
+        );
         compiler.tokens = scan(stmt).map_err(|e| format!("line {line}: {e}"))?;
         compiler.pos = 0;
-        compiler.statement().map_err(|e| format!("line {line}: {e}"))?;
+        compiler.compile_line().map_err(|e| format!("line {line}: {e}"))?;
     }
 
     if !compiler.for_loops.is_empty() {
@@ -78,6 +84,28 @@ pub fn compile(source: &str) -> Result<Chunk, String> {
 
             *target = address;
         }
+    }
+
+    compiler.chunk.statements.sort_by_key(|s| s.start);
+
+    for fix in &compiler.restore_fixups {
+        let index = *compiler.data_labels
+            .get(&fix.target)
+            .ok_or_else(|| {
+                format!(
+                    "line {}: undefined RESTORE target {}",
+                    fix.line,
+                    fix.target
+                )
+            })?;
+
+        let index = u32::try_from(index)
+            .map_err(|_| "too many DATA entries")?;
+
+        compiler.chunk.patch(
+            fix.operand,
+            index,
+        );
     }
 
     Ok(compiler.chunk)
@@ -114,6 +142,8 @@ struct Compiler {
     line: u32,
     for_loops: Vec<ForLoop>,
     while_loops: Vec<WhileLoop>,
+    data_labels: HashMap<u32, usize>,
+    restore_fixups: Vec<Fixup>,
 }
 
 impl Compiler {
@@ -151,12 +181,11 @@ impl Compiler {
     }
 
     fn global(&mut self, name: String) -> Result<u32, String> {
-        if crate::builtins::lookup(&name).is_some()
-            || crate::string_functions::lookup(&name).is_some()
+        if
+            crate::builtins::lookup(&name).is_some() ||
+            crate::string_functions::lookup(&name).is_some()
         {
-            return Err(format!(
-                "{name} is a reserved builtin name"
-            ));
+            return Err(format!("{name} is a reserved builtin name"));
         }
         if let Some(index) = self.globals.get(&name) {
             return Ok(*index);
@@ -268,33 +297,31 @@ impl Compiler {
     }
 
     fn next_statement(&mut self) -> Result<(), String> {
-        let info = self.for_loops.pop().ok_or("NEXT without FOR")?;
-
-        if self.while_loops.last().is_some_and(|w| w.start > info.start) {
-            return Err("expected WEND before NEXT".into());
+        // 변수 없는 NEXT
+        if self.at_statement_end() {
+            return self.close_for(None);
         }
 
-        // NEXT I 또는 NEXT 모두 허용
-        if let Token::Ident(name) = self.peek().clone() {
-            self.advance();
+        // NEXT X 또는 NEXT X,Y,Z
+        loop {
+            let name = match self.advance() {
+                Token::Ident(name) => name,
 
-            if name != info.variable {
-                return Err(format!("expected NEXT {}, got NEXT {}", info.variable, name));
+                other => {
+                    return Err(format!(
+                        "expected NEXT variable, got {other:?}"
+                    ));
+                }
+            };
+
+            self.close_for(Some(name))?;
+
+            if self.peek() != &Token::Comma {
+                break;
             }
+
+            self.advance();
         }
-
-        // I = I + STEP
-        self.emit_arg(Op::GetGlobal, info.var_slot);
-        self.emit_arg(Op::GetGlobal, info.step_slot);
-        self.emit(Op::Add);
-        self.emit_arg(Op::SetGlobal, info.var_slot);
-
-        // 조건 검사 위치로 돌아감
-        self.emit_arg(Op::Jump, info.start);
-
-        // FOR의 종료 점프 주소 패치
-        let exit = self.address()?;
-        self.chunk.patch(info.exit_patch, exit);
 
         Ok(())
     }
@@ -339,7 +366,7 @@ impl Compiler {
     fn list_statement(&mut self) -> Result<(), String> {
         let (start, end) = match self.peek() {
             // LIST
-            Token::Eof => (0, u32::MAX),
+            Token::Eof | Token::Colon | Token::Else => { (0, u32::MAX) }
 
             // LIST -100
             Token::Minus => {
@@ -356,7 +383,7 @@ impl Compiler {
                 if self.peek() == &Token::Minus {
                     self.advance();
 
-                    if self.peek() == &Token::Eof {
+                    if self.at_statement_end() {
                         // LIST 100-
                         (start, u32::MAX)
                     } else {
@@ -394,7 +421,7 @@ impl Compiler {
         use Token::*;
 
         // 단독 PRINT는 빈 줄 출력
-        if self.peek() == &Eof {
+        if self.at_statement_end() {
             self.emit(Op::PrintNewline);
             return Ok(());
         }
@@ -426,7 +453,7 @@ impl Compiler {
                     self.advance();
                     self.emit(Op::PrintZone);
 
-                    if self.peek() == &Eof {
+                    if self.at_statement_end() {
                         return Ok(());
                     }
                 }
@@ -434,12 +461,12 @@ impl Compiler {
                 Semicolon => {
                     self.advance();
 
-                    if self.peek() == &Eof {
+                    if self.at_statement_end() {
                         return Ok(());
                     }
                 }
 
-                Eof => {
+                Eof | Colon | Else => {
                     if !formatting {
                         self.emit(Op::PrintNewline);
                     }
@@ -464,7 +491,7 @@ impl Compiler {
         let mut mask = 0u32;
 
         for index in 0..3 {
-            if self.peek() == &Token::Eof {
+            if self.at_statement_end() {
                 break;
             }
 
@@ -495,7 +522,7 @@ impl Compiler {
         let mut mask = 0u32;
 
         for index in 0..2 {
-            if self.peek() == &Token::Eof {
+            if self.at_statement_end() {
                 break;
             }
 
@@ -631,14 +658,13 @@ impl Compiler {
     }
 
     fn array_slot(&mut self, name: String) -> Result<u32, String> {
-        if crate::builtins::lookup(&name).is_some()
-            || crate::string_functions::lookup(&name).is_some()
+        if
+            crate::builtins::lookup(&name).is_some() ||
+            crate::string_functions::lookup(&name).is_some()
         {
-            return Err(format!(
-                "{name} is a reserved builtin name"
-            ));
+            return Err(format!("{name} is a reserved builtin name"));
         }
-        
+
         if let Some(index) = self.chunk.arrays.iter().position(|n| n == &name) {
             return Ok(index as u32);
         }
@@ -788,7 +814,7 @@ impl Compiler {
 
     fn resume_statement(&mut self) -> Result<(), String> {
         match self.peek().clone() {
-            Token::Eof => {
+            Token::Eof | Token::Colon | Token::Else => {
                 self.emit(Op::Resume);
             }
 
@@ -928,7 +954,7 @@ impl Compiler {
     }
 
     fn randomize_statement(&mut self) -> Result<(), String> {
-        if self.peek() == &Token::Eof {
+        if self.at_statement_end() {
             // 인자가 없으면 시스템 시간 사용
             self.emit_arg(Op::Randomize, 0);
         } else {
@@ -940,7 +966,113 @@ impl Compiler {
         Ok(())
     }
 
-    fn statement(&mut self) -> Result<(), String> {
+    fn statement_list(&mut self) -> Result<(), String> {
+        loop {
+            match self.peek() {
+                Token::Eof | Token::Else => {
+                    break;
+                }
+
+                // 콜론 건너뛰기
+                Token::Colon => {
+                    self.advance();
+                }
+
+                _ => {
+                    self.statement()?;
+
+                    if self.peek() == &Token::Colon {
+                        self.advance();
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn compile_line(&mut self) -> Result<(), String> {
+        self.statement_list()?;
+        self.expect(Token::Eof)?;
+        Ok(())
+    }
+
+    fn if_branch(&mut self) -> Result<(), String> {
+        // THEN 100 또는 ELSE 200 형태
+        if matches!(self.peek(), Token::Number(_)) {
+            let target = self.target()?;
+
+            let start = self.chunk.code.len();
+
+            self.jump_to_line(target);
+
+            let end = self.chunk.code.len();
+
+            self.chunk.statements.push(StatementSpan {
+                start,
+                end,
+            });
+
+            if self.peek() == &Token::Colon {
+                self.advance();
+
+                self.statement_list()?;
+            } else if !self.at_statement_end() {
+                return Err("expected statement separator".into());
+            }
+        } else {
+            // THEN PRINT ...
+            // THEN IF ...
+            // ELSE LET ...
+            self.statement_list()?;
+        }
+
+        Ok(())
+    }
+
+    fn if_statement(&mut self) -> Result<(), String> {
+        // 조건식 컴파일
+        self.expression(1)?;
+
+        self.expect(Token::Then)?;
+
+        // 조건이 거짓일 때 이동할 위치
+        let false_patch = self.emit_arg(Op::JumpIfFalse, 0);
+
+        // THEN 내부 문장들 컴파일
+        self.if_branch()?;
+
+        if self.peek() == &Token::Else {
+            self.advance();
+
+            // THEN 실행 완료 후 ELSE 건너뛰기
+            let end_patch = self.emit_arg(Op::Jump, 0);
+
+            // ELSE 시작 주소 설정
+            let else_address = self.address()?;
+
+            self.chunk.patch(false_patch, else_address);
+
+            // ELSE 내부 문장들 컴파일
+            self.if_branch()?;
+
+            // IF 전체 종료 주소
+            let end_address = self.address()?;
+
+            self.chunk.patch(end_patch, end_address);
+        } else {
+            // ELSE가 없으면 IF 전체 종료 지점으로 이동
+            let end_address = self.address()?;
+
+            self.chunk.patch(false_patch, end_address);
+        }
+
+        Ok(())
+    }
+
+    fn statement_body(&mut self) -> Result<(), String> {
         use Token::*;
         match self.advance() {
             Eof => {
@@ -959,16 +1091,7 @@ impl Compiler {
                 let target = self.target()?;
                 self.jump_to_line(target);
             }
-            If => {
-                self.expression(1)?;
-                self.expect(Then)?;
-                let target = self.target()?;
-                // Consumes condition. False skips the unconditional jump.
-                let skip = self.emit_arg(Op::JumpIfFalse, 0);
-                self.jump_to_line(target);
-                let next = self.address()?;
-                self.chunk.patch(skip, next);
-            }
+            If => self.if_statement()?,
             For => self.for_statement()?,
             Next => self.next_statement()?,
             While => self.while_statement()?,
@@ -982,6 +1105,7 @@ impl Compiler {
             Dim => self.dim_statement()?,
             On => self.on_statement()?,
             Resume => self.resume_statement()?,
+            Restore => self.restore_statement()?,
             Key => self.key_statement()?,
             Input => {
                 let mut show_question = true;
@@ -1047,13 +1171,35 @@ impl Compiler {
             Stop => self.emit(Op::Stop),
             Cls => self.emit(Op::Cls),
             Tron => self.emit(Op::Tron),
-            Troff => self.emit(Op::Troff),
+            Troff => self.emit(Op::Troff),            
             End => self.emit(Op::Halt),
             other => {
                 return Err(format!("expected statement, got {other:?}"));
             }
         }
-        self.expect(Eof)
+        if !self.at_statement_end() {
+            return Err(format!("expected statement separator, got {:?}", self.peek()));
+        }
+
+        Ok(())
+    }
+
+    fn statement(&mut self) -> Result<(), String> {
+        let start = self.chunk.code.len();
+
+        self.statement_body()?;
+
+        let end = self.chunk.code.len();
+
+        // DATA처럼 바이트코드가 없는 문장은 제외
+        if end > start {
+            self.chunk.statements.push(StatementSpan {
+                start,
+                end,
+            });
+        }
+
+        Ok(())
     }
 
     // Pratt / precedence climbing: prefix first, then infix while binding
@@ -1096,10 +1242,16 @@ impl Compiler {
                 self.emit(Op::InputDollar);
             }
             Minus => {
-                self.expression(4)?;
+                self.expression(12)?;
                 self.emit(Op::Neg);
             }
-            Plus => self.expression(4)?,
+            Plus => {
+                self.expression(12)?;
+            }
+            Not => {
+                self.expression(6)?;
+                self.emit(Op::Not);
+            }
             LParen => {
                 self.expression(1)?;
                 self.expect(RParen)?;
@@ -1119,21 +1271,115 @@ impl Compiler {
         }
         Ok(())
     }
+
+    fn at_statement_end(&self) -> bool {
+        matches!(self.peek(), Token::Eof | Token::Colon | Token::Else)
+    }
+
+    fn close_for(
+        &mut self,
+        name: Option<String>,
+    ) -> Result<(), String> {
+        let info = self.for_loops
+            .pop()
+            .ok_or("NEXT without FOR")?;
+
+        // 내부 WHILE이 닫혔는지 검사
+        if self.while_loops.last()
+            .is_some_and(|w| w.start > info.start)
+        {
+            return Err(
+                "expected WEND before NEXT".into()
+            );
+        }
+
+        // 변수 이름 검사
+        if let Some(name) = name {
+            if name != info.variable {
+                return Err(format!(
+                    "expected NEXT {}, got NEXT {}",
+                    info.variable,
+                    name
+                ));
+            }
+        }
+
+        // I = I + STEP
+        self.emit_arg(Op::GetGlobal, info.var_slot);
+
+        self.emit_arg(Op::GetGlobal, info.step_slot);
+
+        self.emit(Op::Add);
+
+        self.emit_arg(Op::SetGlobal, info.var_slot);
+
+        // FOR 반복 조건 검사 위치로 이동
+        self.emit_arg(Op::Jump, info.start);
+
+        // FOR 종료 주소 패치
+        let exit = self.address()?;
+
+        self.chunk.patch(info.exit_patch, exit);
+
+        Ok(())
+    }
+
+    fn restore_statement(&mut self) -> Result<(), String> {
+        // RESTORE
+        if self.at_statement_end() {
+            self.emit_arg(Op::RestoreData, 0);
+
+            return Ok(());
+        }
+
+        // RESTORE 8000
+        let target = self.target()?;
+
+        let operand =
+            self.emit_arg(Op::RestoreData, 0);
+
+        self.restore_fixups.push(Fixup {
+            operand,
+            target,
+            line: self.line,
+        });
+
+        Ok(())
+    }
 }
 
 fn infix(token: &Token) -> Option<(u8, Op)> {
     use Token::*;
+
     Some(match token {
-        Eq => (1, Op::Eq),
-        Ne => (1, Op::Ne),
-        Lt => (1, Op::Lt),
-        Le => (1, Op::Le),
-        Gt => (1, Op::Gt),
-        Ge => (1, Op::Ge),
-        Plus => (2, Op::Add),
-        Minus => (2, Op::Sub),
-        Star => (3, Op::Mul),
-        Slash => (3, Op::Div),
+        // 논리 연산
+        Imp => (1, Op::Imp),
+        Eqv => (2, Op::Eqv),
+        Xor => (3, Op::Xor),
+        Or => (4, Op::Or),
+        And => (5, Op::And),
+
+        // 비교 연산
+        Eq => (7, Op::Eq),
+        Ne => (7, Op::Ne),
+        Lt => (7, Op::Lt),
+        Le => (7, Op::Le),
+        Gt => (7, Op::Gt),
+        Ge => (7, Op::Ge),
+
+        // 산술 연산
+        Plus => (8, Op::Add),
+        Minus => (8, Op::Sub),
+
+        Mod => (9, Op::Mod),
+
+        Backslash => (10, Op::IntDiv),
+
+        Star => (11, Op::Mul),
+        Slash => (11, Op::Div),
+
+        Caret => (13, Op::Pow),
+
         _ => {
             return None;
         }

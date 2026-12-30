@@ -3,14 +3,40 @@ use crate::value::Value;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Op {
-    Constant, GetGlobal, SetGlobal,
-    Add, Sub, Mul, Div, Neg,
-    Eq, Ne, Lt, Le, Gt, Ge,
-    Print, Jump, JumpIfFalse, Halt,
-    ForCheck, Input, PrintString, StringConstant, InputString,
-    PrintComma, PrintSemi, PrintTab, PrintSpc, PrintNewline, PrintZone, Locate,
-    List, Stop,
-    Cls, Color,
+    Constant,
+    GetGlobal,
+    SetGlobal,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Neg,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Print,
+    Jump,
+    JumpIfFalse,
+    Halt,
+    ForCheck,
+    Input,
+    PrintString,
+    StringConstant,
+    InputString,
+    PrintComma,
+    PrintSemi,
+    PrintTab,
+    PrintSpc,
+    PrintNewline,
+    PrintZone,
+    Locate,
+    List,
+    Stop,
+    Cls,
+    Color,
     InputRaw,
     InputStringRaw,
     Tron,
@@ -39,24 +65,61 @@ pub enum Op {
     CallBuiltin,
     Randomize,
     RaiseError,
+    And,
+    Or,
+    Xor,
+    Mod,
+    Not,
+    Eqv,
+    Imp,
+    Pow,
+    IntDiv,
+    RestoreData
 }
 
 impl Op {
     pub fn decode(byte: u8) -> Result<Self, String> {
         use Op::*;
 
-        const OPS: [Op; 62] = [
-            Constant, GetGlobal, SetGlobal,
-            Add, Sub, Mul, Div, Neg,
-            Eq, Ne, Lt, Le, Gt, Ge,
-            Print, Jump, JumpIfFalse,
-            Halt, ForCheck, Input,
-            PrintString, StringConstant, InputString,
-            PrintComma, PrintSemi, List, Stop,
-            PrintTab, PrintSpc, PrintNewline, PrintZone,
-            Locate, Cls, Color,
-            InputRaw, InputStringRaw,
-            Tron, Troff,
+        const OPS: [Op; 72] = [
+            Constant,
+            GetGlobal,
+            SetGlobal,
+            Add,
+            Sub,
+            Mul,
+            Div,
+            Neg,
+            Eq,
+            Ne,
+            Lt,
+            Le,
+            Gt,
+            Ge,
+            Print,
+            Jump,
+            JumpIfFalse,
+            Halt,
+            ForCheck,
+            Input,
+            PrintString,
+            StringConstant,
+            InputString,
+            PrintComma,
+            PrintSemi,
+            List,
+            Stop,
+            PrintTab,
+            PrintSpc,
+            PrintNewline,
+            PrintZone,
+            Locate,
+            Cls,
+            Color,
+            InputRaw,
+            InputStringRaw,
+            Tron,
+            Troff,
             InkeyString,
             InputDollar,
             ReadData,
@@ -80,40 +143,57 @@ impl Op {
             CallString,
             CallBuiltin,
             Randomize,
-            RaiseError
+            RaiseError,
+            And,
+            Or,
+            Xor,
+            Mod,
+            Not,
+            Eqv,
+            Imp,
+            Pow,
+            IntDiv,
+            RestoreData
         ];
 
         OPS.into_iter()
-            .find(|op| *op as u8 == byte)
+            .find(|op| (*op as u8) == byte)
             .ok_or_else(|| format!("unknown opcode {byte}"))
     }
 
     pub fn has_operand(self) -> bool {
         matches!(
             self,
-            Self::Constant
-                | Self::GetGlobal
-                | Self::SetGlobal
-                | Self::Jump
-                | Self::JumpIfFalse
-                | Self::PrintString
-                | Self::StringConstant
-                | Self::Locate
-                | Self::Color
-                | Self::DimArray
-                | Self::GetArray
-                | Self::SetArray
-                | Self::OnGoto
-                | Self::SetErrorHandler
-                | Self::ResumeAt
-                | Self::Gosub                
-                | Self::OnGosub
-                | Self::OnKeyGosub
-                | Self::CallString
-                | Self::CallBuiltin
-                | Self::Randomize                
+            Self::Constant |
+                Self::GetGlobal |
+                Self::SetGlobal |
+                Self::Jump |
+                Self::JumpIfFalse |
+                Self::PrintString |
+                Self::StringConstant |
+                Self::Locate |
+                Self::Color |
+                Self::DimArray |
+                Self::GetArray |
+                Self::SetArray |
+                Self::OnGoto |
+                Self::SetErrorHandler |
+                Self::ResumeAt |
+                Self::Gosub |
+                Self::OnGosub |
+                Self::OnKeyGosub |
+                Self::CallString |
+                Self::CallBuiltin |
+                Self::Randomize |
+                Self::RestoreData
         )
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct StatementSpan {
+    pub start: usize,
+    pub end: usize,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -128,6 +208,7 @@ pub struct Chunk {
     pub data: Vec<Value>,
     pub arrays: Vec<String>,
     pub on_tables: Vec<(u32, Vec<u32>)>,
+    pub statements: Vec<StatementSpan>,
 }
 
 impl Chunk {
@@ -155,12 +236,8 @@ impl Chunk {
         Ok(index)
     }
 
-    pub fn string_constant(
-        &mut self,
-        value: String,
-    ) -> Result<u32, String> {
-        let index = u32::try_from(self.strings.len())
-            .map_err(|_| "too many strings")?;
+    pub fn string_constant(&mut self, value: String) -> Result<u32, String> {
+        let index = u32::try_from(self.strings.len()).map_err(|_| "too many strings")?;
 
         self.strings.push(value);
 
@@ -168,8 +245,11 @@ impl Chunk {
     }
 
     pub fn read_arg(&self, offset: usize) -> Result<u32, String> {
-        let bytes: [u8; 4] = self.code.get(offset..offset + 4)
-            .ok_or("truncated operand")?.try_into().map_err(|_| "truncated operand")?;
+        let bytes: [u8; 4] = self.code
+            .get(offset..offset + 4)
+            .ok_or("truncated operand")?
+            .try_into()
+            .map_err(|_| "truncated operand")?;
         Ok(u32::from_le_bytes(bytes))
     }
 
@@ -181,8 +261,11 @@ impl Chunk {
             let offset = ip;
             let op = Op::decode(self.code[ip])?;
             ip += 1;
-            write!(out, "{offset:04}  {:>5}  {op:?}", self.lines.get(offset).copied().unwrap_or(0))
-                .map_err(|e| e.to_string())?;
+            write!(
+                out,
+                "{offset:04}  {:>5}  {op:?}",
+                self.lines.get(offset).copied().unwrap_or(0)
+            ).map_err(|e| e.to_string())?;
             if op.has_operand() {
                 let arg = self.read_arg(ip)?;
                 ip += 4;
@@ -200,8 +283,7 @@ impl Chunk {
                     }
                     Op::PrintString | Op::StringConstant => {
                         if let Some(value) = self.strings.get(arg as usize) {
-                            write!(out, " ({value:?})")
-                                .map_err(|e| e.to_string())?;
+                            write!(out, " ({value:?})").map_err(|e| e.to_string())?;
                         }
                     }
                     _ => {}

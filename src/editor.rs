@@ -102,41 +102,29 @@ fn rewrite_targets(source: &str, mapping: &BTreeMap<u32, u32>) -> Result<String,
                     break;
                 }
 
-                if matches!(
-                    word.as_str(),
-                    "GOTO" | "THEN" | "GOSUB" | "RESUME"
-                ) {
-                    use crate::scanner::{scan, Token};
+                if matches!(word.as_str(), "GOTO" | "THEN" | "GOSUB" | "RESUME" | "RESTORE") {
+                    use crate::scanner::{ scan, Token };
 
                     let prefix = scan(&source[..begin])?;
 
-                    let is_on =
-                        prefix.first() == Some(&Token::On);
+                    let is_on = prefix.first() == Some(&Token::On);
 
-                    let special_on = is_on && matches!(
-                        prefix.get(1),
-                        Some(Token::Error | Token::Key)
-                    );
+                    let special_on =
+                        is_on && matches!(prefix.get(1), Some(Token::Error | Token::Key));
 
-                    let multiple = is_on
-                        && !special_on
-                        && matches!(word.as_str(), "GOTO" | "GOSUB");
+                    let multiple =
+                        is_on && !special_on && matches!(word.as_str(), "GOTO" | "GOSUB");
 
                     let mut replacements = Vec::new();
 
                     loop {
-                        while i < bytes.len()
-                            && bytes[i].is_ascii_whitespace()
-                        {
+                        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
                             i += 1;
                         }
 
                         let start = i;
 
-                        while i < bytes.len()
-                            && (bytes[i].is_ascii_digit()
-                                || bytes[i] == b'.')
-                        {
+                        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
                             i += 1;
                         }
 
@@ -148,10 +136,7 @@ fn rewrite_targets(source: &str, mapping: &BTreeMap<u32, u32>) -> Result<String,
                             .parse::<f64>()
                             .map_err(|_| "invalid jump target")?;
 
-                        if number < 0.0
-                            || number > u32::MAX as f64
-                            || number.fract() != 0.0
-                        {
+                        if number < 0.0 || number > (u32::MAX as f64) || number.fract() != 0.0 {
                             return Err("invalid jump target".into());
                         }
 
@@ -159,26 +144,19 @@ fn rewrite_targets(source: &str, mapping: &BTreeMap<u32, u32>) -> Result<String,
 
                         // RESUME 0, ON ERROR GOTO 0,
                         // ON KEY(n) GOSUB 0은 변경하지 않음
-                        if old != 0
-                            || !(word == "RESUME" || special_on)
-                        {
-                            let new = mapping.get(&old)
-                                .ok_or_else(|| {
-                                    format!("undefined line {old}")
-                                })?;
+                        if old != 0 || !(word == "RESUME" || special_on) {
+                            let new = mapping
+                                .get(&old)
+                                .ok_or_else(|| { format!("undefined line {old}") })?;
 
-                            replacements.push(
-                                (start..i, new.to_string())
-                            );
+                            replacements.push((start..i, new.to_string()));
                         }
 
                         if !multiple {
                             break;
                         }
 
-                        while i < bytes.len()
-                            && bytes[i].is_ascii_whitespace()
-                        {
+                        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
                             i += 1;
                         }
 

@@ -300,3 +300,26 @@ fn locate_and_tab() {
         "\x1b[5;10H  X\n"
     );
 }
+
+#[test]
+fn input_with_prompt() {
+    use std::io::Cursor;
+    use basic_vm::{compiler::compile, vm::Vm};
+
+    let chunk = compile(
+        "10 INPUT \"Name: \", NAME$\n\
+         20 PRINT NAME$"
+    ).unwrap();
+
+    let mut input = Cursor::new(b"Rust\n");
+    let mut output = Vec::new();
+
+    Vm::new(&chunk)
+        .run_with_input(&mut input, &mut output)
+        .unwrap();
+
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        "Name: Rust\n"
+    );
+}

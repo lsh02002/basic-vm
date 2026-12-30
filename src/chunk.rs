@@ -9,24 +9,45 @@ pub enum Op {
     PrintComma, PrintSemi, PrintTab, PrintSpc, PrintNewline, PrintZone, Locate,
     List, Stop,
     Cls, Color,
+    InputRaw,
+    InputStringRaw
 }
 
 impl Op {
     pub fn decode(byte: u8) -> Result<Self, String> {
         use Op::*;
-        const OPS: [Op; 34] = [
-            Constant, GetGlobal, SetGlobal, Add, Sub, Mul, Div, Neg,
-            Eq, Ne, Lt, Le, Gt, Ge, Print, Jump, JumpIfFalse, Halt,
-            ForCheck, Input, PrintString, StringConstant, InputString,
-            PrintComma, PrintSemi, PrintTab, PrintSpc, PrintNewline, PrintZone, Locate,
-            List, Stop,
-            Cls, Color,
+
+        const OPS: [Op; 36] = [
+            Constant, GetGlobal, SetGlobal,
+            Add, Sub, Mul, Div, Neg,
+            Eq, Ne, Lt, Le, Gt, Ge,
+            Print, Jump, JumpIfFalse,
+            Halt, ForCheck, Input,
+            PrintString, StringConstant, InputString,
+            PrintComma, PrintSemi, List, Stop,
+            PrintTab, PrintSpc, PrintNewline, PrintZone,
+            Locate, Cls, Color,
+            InputRaw, InputStringRaw,
         ];
-        OPS.get(byte as usize).copied().ok_or_else(|| format!("unknown opcode {byte}"))
+
+        OPS.into_iter()
+            .find(|op| *op as u8 == byte)
+            .ok_or_else(|| format!("unknown opcode {byte}"))
     }
 
     pub fn has_operand(self) -> bool {
-        matches!(self, Self::Constant | Self::GetGlobal | Self::SetGlobal | Self::Jump | Self::JumpIfFalse | Self::PrintString | Self::StringConstant | Self::PrintComma | Self::Locate | Self::Color)
+        matches!(
+            self,
+            Self::Constant
+                | Self::GetGlobal
+                | Self::SetGlobal
+                | Self::Jump
+                | Self::JumpIfFalse
+                | Self::PrintString
+                | Self::StringConstant
+                | Self::Locate
+                | Self::Color
+        )
     }
 }
 

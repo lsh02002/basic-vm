@@ -497,9 +497,36 @@ impl Compiler {
             Next => self.next_statement()?,
             While => self.while_statement()?,
             Wend  => self.wend_statement()?,
+            Locate => self.locate_statement()?,
+            List => self.list_statement()?,
+            Color => self.color_statement()?,
             Input => {
+                let mut show_question = true;
+
+                // 안내 문자열이 있는 경우
+                if let StringLit(prompt) = self.peek().clone() {
+                    self.advance();
+
+                    show_question = match self.advance() {
+                        Semicolon => true,
+                        Comma => false,
+
+                        _ => return Err(
+                            "expected ',' or ';' after prompt".into()
+                        ),
+                    };
+
+                    // 안내문 출력
+                    let index = self.chunk.string_constant(prompt)?;
+
+                    self.emit_arg(Op::StringConstant, index);
+                    self.emit(Op::PrintSemi);
+                }
+
+                // 입력받을 변수
                 let name = match self.advance() {
                     Ident(name) => name,
+
                     _ => return Err(
                         "expected variable after INPUT".into()
                     ),
@@ -508,19 +535,18 @@ impl Compiler {
                 let is_string = name.ends_with('$');
                 let slot = self.global(name)?;
 
-                if is_string {
-                    self.emit(Op::InputString);
-                } else {
-                    self.emit(Op::Input);
-                }
+                let op = match (is_string, show_question) {
+                    (false, true)  => Op::Input,
+                    (true, true)   => Op::InputString,
+                    (false, false) => Op::InputRaw,
+                    (true, false)  => Op::InputStringRaw,
+                };
 
+                self.emit(op);
                 self.emit_arg(Op::SetGlobal, slot);
-            }
-            Locate => self.locate_statement()?,
-            List => self.list_statement()?,
+            }            
             Stop => self.emit(Op::Stop),
-            Cls => self.emit(Op::Cls),
-            Color => self.color_statement()?,
+            Cls => self.emit(Op::Cls),            
             End => self.emit(Op::Halt),
             other => return Err(format!("expected statement, got {other:?}")),
         }

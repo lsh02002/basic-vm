@@ -86,6 +86,13 @@ impl Vm {
         loop {
             let offset = self.ip;
 
+            let opcode = self.chunk.code
+                .get(offset)
+                .and_then(|&byte| Op::decode(byte).ok());
+
+            let stack_depth = self.stack.len();
+
+            // step은 반복당 반드시 한 번만 호출
             let status = self.step(input, out)
                 .map_err(|e| {
                     let line = self.chunk.lines
@@ -93,7 +100,11 @@ impl Vm {
                         .copied()
                         .unwrap_or(0);
 
-                    format!("line {line} (byte {offset}): {e}")
+                    format!(
+                        "line {line} (byte {offset}, \
+                        opcode {opcode:?}, \
+                        stack depth {stack_depth}): {e}"
+                    )
                 })?;
 
             match status {
@@ -273,9 +284,13 @@ impl Vm {
 
                 self.stack.push(Value::Number(bool_num(condition)));
             }
-            Input => {
-                write!(out, "? ")
-                    .map_err(|e| e.to_string())?;
+            op @ (Input | InputString |
+                InputRaw | InputStringRaw) => {
+
+                // 기본 물음표 출력 여부
+                if matches!(op, Input | InputString) {
+                    self.write_text(out, "? ")?;
+                }
 
                 out.flush()
                     .map_err(|e| e.to_string())?;
@@ -289,38 +304,32 @@ impl Vm {
                     return Err("unexpected end of input".into());
                 }
 
-                let value = buffer.trim()
-                    .parse::<f64>()
-                    .map_err(|_| "expected numeric input")?;
+                // 문자열 또는 숫자 입력
+                let value = if matches!(
+                    op,
+                    InputString | InputStringRaw
+                ) {
+                    Value::Text(
+                        buffer
+                            .trim_end_matches(&['\r', '\n'][..])
+                            .to_string()
+                    )
+                } else {
+                    let number = buffer.trim()
+                        .parse::<f64>()
+                        .map_err(|_| "expected numeric input")?;
 
-                if !value.is_finite() {
-                    return Err("input must be a finite number".into());
-                }
+                    if !number.is_finite() {
+                        return Err(
+                            "input must be a finite number".into()
+                        );
+                    }
 
-                self.stack.push(Value::Number(value));
-                self.print_col = 0;
-            }
-            InputString => {
-                write!(out, "? ")
-                    .map_err(|e| e.to_string())?;
+                    Value::Number(number)
+                };
 
-                out.flush()
-                    .map_err(|e| e.to_string())?;
+                self.stack.push(value);
 
-                let mut buffer = String::new();
-
-                let count = input.read_line(&mut buffer)
-                    .map_err(|e| e.to_string())?;
-
-                if count == 0 {
-                    return Err("unexpected end of input".into());
-                }
-
-                let value = buffer
-                    .trim_end_matches(&['\r', '\n'][..])
-                    .to_string();
-
-                self.stack.push(Value::Text(value));
                 self.print_col = 0;
             }
             PrintString => {

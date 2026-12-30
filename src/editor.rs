@@ -1,15 +1,13 @@
 use std::collections::BTreeMap;
-use std::io::{self, BufRead, Write};
-use crate::{compiler::compile, vm::{Vm, VmStatus}};
+use std::io::{ self, BufRead, Write };
+use crate::{ compiler::compile, vm::{ Vm, VmStatus } };
 
 #[derive(Default)]
 pub struct Editor {
     pub lines: BTreeMap<u32, String>,
 }
 
-fn parse_range(
-    args: &str,
-) -> Result<(u32, u32), String> {
+fn parse_range(args: &str) -> Result<(u32, u32), String> {
     let args = args.trim();
 
     if args.is_empty() || args == "-" {
@@ -22,20 +20,10 @@ fn parse_range(
             .map_err(|_| "invalid line number".to_string())
     };
 
-    let (start, end) = if let Some((a, b)) =
-        args.split_once('-')
-    {
-        let start = if a.trim().is_empty() {
-            0
-        } else {
-            parse(a)?
-        };
+    let (start, end) = if let Some((a, b)) = args.split_once('-') {
+        let start = if a.trim().is_empty() { 0 } else { parse(a)? };
 
-        let end = if b.trim().is_empty() {
-            u32::MAX
-        } else {
-            parse(b)?
-        };
+        let end = if b.trim().is_empty() { u32::MAX } else { parse(b)? };
 
         (start, end)
     } else {
@@ -50,23 +38,18 @@ fn parse_range(
     Ok((start, end))
 }
 
-fn parse_renum_args(
-    args: &str,
-) -> Result<(u32, u32, u32), String> {
+fn parse_renum_args(args: &str) -> Result<(u32, u32, u32), String> {
     let parts: Vec<&str> = args.split(',').collect();
 
     if parts.len() > 3 {
         return Err("invalid RENUM arguments".into());
     }
 
-    let parse = |index: usize, default: u32|
-        -> Result<u32, String>
-    {
+    let parse = |index: usize, default: u32| -> Result<u32, String> {
         match parts.get(index).map(|s| s.trim()) {
             None | Some("") => Ok(default),
 
-            Some(value) => value.parse::<u32>()
-                .map_err(|_| "invalid RENUM number".into()),
+            Some(value) => value.parse::<u32>().map_err(|_| "invalid RENUM number".into()),
         }
     };
 
@@ -77,17 +60,16 @@ fn parse_renum_args(
     Ok((new_start, old_start, step))
 }
 
-fn rewrite_targets(
-    source: &str,
-    mapping: &BTreeMap<u32, u32>,
-) -> Result<String, String> {
+fn rewrite_targets(source: &str, mapping: &BTreeMap<u32, u32>) -> Result<String, String> {
     let bytes = source.as_bytes();
     let mut i = 0;
 
     while i < bytes.len() {
         match bytes[i] {
             // 작은따옴표 주석 무시
-            b'\'' => break,
+            b'\'' => {
+                break;
+            }
 
             // 문자열 내부 무시
             b'"' => {
@@ -106,10 +88,7 @@ fn rewrite_targets(
             b'A'..=b'Z' | b'a'..=b'z' | b'_' => {
                 let begin = i;
 
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_alphanumeric()
-                        || bytes[i] == b'_')
-                {
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
                 }
 
@@ -117,30 +96,21 @@ fn rewrite_targets(
                     i += 1;
                 }
 
-                let word = source[begin..i]
-                    .to_ascii_uppercase();
+                let word = source[begin..i].to_ascii_uppercase();
 
                 if word == "REM" {
                     break;
                 }
 
-                if matches!(
-                    word.as_str(),
-                    "GOTO" | "THEN"
-                ) {
+                if matches!(word.as_str(), "GOTO" | "THEN") {
                     // 공백 건너뛰기
-                    while i < bytes.len()
-                        && bytes[i].is_ascii_whitespace()
-                    {
+                    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
                         i += 1;
                     }
 
                     let start = i;
 
-                    while i < bytes.len()
-                        && (bytes[i].is_ascii_digit()
-                            || bytes[i] == b'.')
-                    {
+                    while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
                         i += 1;
                     }
 
@@ -152,32 +122,25 @@ fn rewrite_targets(
                         .parse::<f64>()
                         .map_err(|_| "invalid jump target")?;
 
-                    if number < 0.0
-                        || number > u32::MAX as f64
-                        || number.fract() != 0.0
-                    {
+                    if number < 0.0 || number > (u32::MAX as f64) || number.fract() != 0.0 {
                         return Err("invalid jump target".into());
                     }
 
                     let old = number as u32;
 
-                    let new = mapping.get(&old)
-                        .ok_or_else(|| {
-                            format!("undefined line {old}")
-                        })?;
+                    let new = mapping.get(&old).ok_or_else(|| { format!("undefined line {old}") })?;
 
                     let mut result = source.to_string();
 
-                    result.replace_range(
-                        start..i,
-                        &new.to_string(),
-                    );
+                    result.replace_range(start..i, &new.to_string());
 
                     return Ok(result);
                 }
             }
 
-            _ => i += 1,
+            _ => {
+                i += 1;
+            }
         }
     }
 
@@ -197,17 +160,13 @@ pub fn repl(dump: bool) -> Result<(), String> {
     let mut out = stdout.lock();
 
     loop {
-        writeln!(out, "Ok")
-            .map_err(|e| e.to_string())?;
+        writeln!(out, "Ok").map_err(|e| e.to_string())?;
 
-        out.flush()
-            .map_err(|e| e.to_string())?;
+        out.flush().map_err(|e| e.to_string())?;
 
         let mut buffer = String::new();
 
-        if input.read_line(&mut buffer)
-            .map_err(|e| e.to_string())? == 0
-        {
+        if input.read_line(&mut buffer).map_err(|e| e.to_string())? == 0 {
             break;
         }
 
@@ -217,9 +176,7 @@ pub fn repl(dump: bool) -> Result<(), String> {
             continue;
         }
 
-        let (head, args) = line
-            .split_once(char::is_whitespace)
-            .unwrap_or((line, ""));
+        let (head, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
 
         let args = args.trim();
 
@@ -239,11 +196,9 @@ pub fn repl(dump: bool) -> Result<(), String> {
         let result = (|| -> Result<(), String> {
             match command.as_str() {
                 "CLS" => {
-                    write!(out, "\x1b[2J\x1b[H")
-                        .map_err(|e| e.to_string())?;
+                    write!(out, "\x1b[2J\x1b[H").map_err(|e| e.to_string())?;
 
-                    out.flush()
-                        .map_err(|e| e.to_string())?;
+                    out.flush().map_err(|e| e.to_string())?;
                 }
                 "DELETE" => {
                     let (start, end) = parse_range(args)?;
@@ -258,11 +213,8 @@ pub fn repl(dump: bool) -> Result<(), String> {
                         parse_range(args)?
                     };
 
-                    for (line, code) in
-                        editor.lines.range(start..=end)
-                    {
-                        writeln!(out, "{line} {code}")
-                            .map_err(|e| e.to_string())?;
+                    for (line, code) in editor.lines.range(start..=end) {
+                        writeln!(out, "{line} {code}").map_err(|e| e.to_string())?;
                     }
                 }
 
@@ -280,10 +232,7 @@ pub fn repl(dump: bool) -> Result<(), String> {
 
                     vm.set_trace(trace_enabled);
 
-                    let result = vm.run_until_stop(
-                        &mut input,
-                        &mut out,
-                    );
+                    let result = vm.run_until_stop(&mut input, &mut out);
 
                     trace_enabled = vm.trace_enabled();
 
@@ -295,13 +244,9 @@ pub fn repl(dump: bool) -> Result<(), String> {
                 }
 
                 "CONT" => {
-                    let mut vm = suspended.take()
-                        .ok_or("Can't continue")?;
+                    let mut vm = suspended.take().ok_or("Can't continue")?;
 
-                    let result = vm.run_until_stop(
-                        &mut input,
-                        &mut out,
-                    );
+                    let result = vm.run_until_stop(&mut input, &mut out);
 
                     trace_enabled = vm.trace_enabled();
 
@@ -319,8 +264,7 @@ pub fn repl(dump: bool) -> Result<(), String> {
                 }
 
                 "RENUM" => {
-                    let (new_start, old_start, step) =
-                        parse_renum_args(args)?;
+                    let (new_start, old_start, step) = parse_renum_args(args)?;
 
                     editor.renum(new_start, old_start, step)?;
                     suspended = None;
@@ -342,15 +286,16 @@ pub fn repl(dump: bool) -> Result<(), String> {
                     }
                 }
 
-                _ => return Err("unknown command".into()),
+                _ => {
+                    return Err("unknown command".into());
+                }
             }
 
             Ok(())
         })();
 
         if let Err(error) = result {
-            writeln!(out, "Error: {error}")
-                .map_err(|e| e.to_string())?;
+            writeln!(out, "Error: {error}").map_err(|e| e.to_string())?;
         }
     }
 
@@ -367,17 +312,10 @@ impl Editor {
     }
 
     pub fn delete(&mut self, start: u32, end: u32) {
-        self.lines.retain(|&line, _| {
-            line < start || line > end
-        });
+        self.lines.retain(|&line, _| { line < start || line > end });
     }
 
-    pub fn renum(
-        &mut self,
-        new_start: u32,
-        old_start: u32,
-        step: u32,
-    ) -> Result<(), String> {
+    pub fn renum(&mut self, new_start: u32, old_start: u32, step: u32) -> Result<(), String> {
         if step == 0 {
             return Err("RENUM step must not be zero".into());
         }
@@ -416,8 +354,7 @@ impl Editor {
             let new = mapping[&old];
 
             // GOTO, THEN 참조 번호도 수정
-            let code = rewrite_targets(source, &mapping)
-                .map_err(|e| format!("line {old}: {e}"))?;
+            let code = rewrite_targets(source, &mapping).map_err(|e| format!("line {old}: {e}"))?;
 
             updated.insert(new, code);
         }
@@ -428,10 +365,9 @@ impl Editor {
     }
 
     pub fn source(&self) -> String {
-        self.lines.iter()
-            .map(|(line, source)| {
-                format!("{line} {source}\n")
-            })
+        self.lines
+            .iter()
+            .map(|(line, source)| { format!("{line} {source}\n") })
             .collect()
     }
 }

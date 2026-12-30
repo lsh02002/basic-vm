@@ -1,26 +1,34 @@
-use std::collections::{BTreeMap, HashMap};
-use crate::{chunk::{Chunk, Op}, scanner::{scan, Token}};
+use std::collections::{ BTreeMap, HashMap };
+use crate::{ chunk::{ Chunk, Op }, scanner::{ scan, Token } };
 use crate::value::Value;
-use crate::string_functions::{
-    lookup,
-    FUNCTIONS,
-};
+use crate::string_functions::{ FUNCTIONS };
 
 pub fn compile(source: &str) -> Result<Chunk, String> {
     // Classic BASIC runs in numeric line order, not physical file order.
     let mut program = BTreeMap::new();
-    
+
     for (physical, raw) in source.lines().enumerate() {
         let raw = raw.trim();
-        if raw.is_empty() { continue; }
-        let digits = raw.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if raw.is_empty() {
+            continue;
+        }
+        let digits = raw
+            .bytes()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
         if digits == 0 {
             return Err(format!("source line {}: expected BASIC line number", physical + 1));
         }
-        if raw.as_bytes().get(digits).is_some_and(|b| !b.is_ascii_whitespace()) {
+        if
+            raw
+                .as_bytes()
+                .get(digits)
+                .is_some_and(|b| !b.is_ascii_whitespace())
+        {
             return Err(format!("source line {}: expected space after line number", physical + 1));
         }
-        let label = raw[..digits].parse::<u32>()
+        let label = raw[..digits]
+            .parse::<u32>()
             .map_err(|_| format!("source line {}: invalid BASIC line number", physical + 1))?;
         if program.insert(label, raw[digits..].trim()).is_some() {
             return Err(format!("duplicate BASIC line {label}"));
@@ -29,11 +37,10 @@ pub fn compile(source: &str) -> Result<Chunk, String> {
 
     let mut compiler = Compiler::default();
 
-    compiler.chunk.source_lines = program.iter()
-    .map(|(&line, &stmt)| {
-        (line, stmt.to_string())
-    })
-    .collect();
+    compiler.chunk.source_lines = program
+        .iter()
+        .map(|(&line, &stmt)| { (line, stmt.to_string()) })
+        .collect();
 
     for (line, stmt) in program {
         compiler.line = line;
@@ -49,17 +56,15 @@ pub fn compile(source: &str) -> Result<Chunk, String> {
     }
 
     if let Some(info) = compiler.while_loops.last() {
-        return Err(format!(
-            "line {}: WHILE without WEND",
-            info.line
-        ));
+        return Err(format!("line {}: WHILE without WEND", info.line));
     }
 
     // Empty programs, comment-only tail lines, and fallthrough stop here.
     compiler.emit(Op::Halt);
 
     for fix in &compiler.fixups {
-        let address = *compiler.labels.get(&fix.target)
+        let address = *compiler.labels
+            .get(&fix.target)
             .ok_or_else(|| format!("line {}: undefined target {}", fix.line, fix.target))?;
         compiler.chunk.patch(fix.operand, address);
     }
@@ -69,13 +74,7 @@ pub fn compile(source: &str) -> Result<Chunk, String> {
             let address = compiler.labels
                 .get(target)
                 .copied()
-                .ok_or_else(|| {
-                    format!(
-                        "line {}: undefined target {}",
-                        line,
-                        target
-                    )
-                })?;
+                .ok_or_else(|| { format!("line {}: undefined target {}", line, target) })?;
 
             *target = address;
         }
@@ -122,27 +121,39 @@ impl Compiler {
         u32::try_from(self.chunk.code.len()).map_err(|_| "program too large".into())
     }
 
-    fn emit(&mut self, op: Op) { self.chunk.emit(op, self.line); }
+    fn emit(&mut self, op: Op) {
+        self.chunk.emit(op, self.line);
+    }
 
     fn emit_arg(&mut self, op: Op, arg: u32) -> usize {
         self.chunk.emit_arg(op, arg, self.line)
     }
 
-    fn peek(&self) -> &Token { &self.tokens[self.pos] }
+    fn peek(&self) -> &Token {
+        &self.tokens[self.pos]
+    }
 
     fn advance(&mut self) -> Token {
         let token = self.peek().clone();
-        if token != Token::Eof { self.pos += 1; }
+        if token != Token::Eof {
+            self.pos += 1;
+        }
         token
     }
 
     fn expect(&mut self, wanted: Token) -> Result<(), String> {
         let got = self.advance();
-        if got == wanted { Ok(()) } else { Err(format!("expected {wanted:?}, got {got:?}")) }
+        if got == wanted {
+            Ok(())
+        } else {
+            Err(format!("expected {wanted:?}, got {got:?}"))
+        }
     }
 
     fn global(&mut self, name: String) -> Result<u32, String> {
-        if let Some(index) = self.globals.get(&name) { return Ok(*index); }
+        if let Some(index) = self.globals.get(&name) {
+            return Ok(*index);
+        }
         let index = u32::try_from(self.chunk.globals.len()).map_err(|_| "too many globals")?;
         self.chunk.globals.push(name.clone());
         self.globals.insert(name, index);
@@ -151,7 +162,8 @@ impl Compiler {
 
     fn target(&mut self) -> Result<u32, String> {
         match self.advance() {
-            Token::Number(n) if n.fract() == 0.0 && n >= 0.0 && n <= u32::MAX as f64 => Ok(n as u32),
+            Token::Number(n) if n.fract() == 0.0 && n >= 0.0 && n <= (u32::MAX as f64) =>
+                Ok(n as u32),
             other => Err(format!("expected integer line number, got {other:?}")),
         }
     }
@@ -160,10 +172,7 @@ impl Compiler {
         self.emit_line_target(Op::Jump, target);
     }
 
-    fn lvalue(
-        &mut self,
-        name: String,
-    ) -> Result<(Op, u32), String> {
+    fn lvalue(&mut self, name: String) -> Result<(Op, u32), String> {
         if self.peek() == &Token::LParen {
             let slot = self.array_slot(name)?;
 
@@ -177,10 +186,7 @@ impl Compiler {
         }
     }
 
-    fn assignment(
-        &mut self,
-        name: String,
-    ) -> Result<(), String> {
+    fn assignment(&mut self, name: String) -> Result<(), String> {
         let (op, slot) = self.lvalue(name)?;
 
         self.expect(Token::Eq)?;
@@ -194,7 +200,9 @@ impl Compiler {
     fn for_statement(&mut self) -> Result<(), String> {
         let name = match self.advance() {
             Token::Ident(name) => name,
-            _ => return Err("expected loop variable".into()),
+            _ => {
+                return Err("expected loop variable".into());
+            }
         };
 
         if name.ends_with('$') {
@@ -212,9 +220,7 @@ impl Compiler {
         self.expect(Token::To)?;
         self.expression(1)?;
 
-        let limit = self.global(
-            format!("@limit{}", self.chunk.code.len())
-        )?;
+        let limit = self.global(format!("@limit{}", self.chunk.code.len()))?;
 
         self.emit_arg(Op::SetGlobal, limit);
 
@@ -227,9 +233,7 @@ impl Compiler {
             self.emit_arg(Op::Constant, constant);
         }
 
-        let step = self.global(
-            format!("@step{}", self.chunk.code.len())
-        )?;
+        let step = self.global(format!("@step{}", self.chunk.code.len()))?;
 
         self.emit_arg(Op::SetGlobal, step);
 
@@ -257,12 +261,9 @@ impl Compiler {
     }
 
     fn next_statement(&mut self) -> Result<(), String> {
-        let info = self.for_loops.pop()
-            .ok_or("NEXT without FOR")?;
+        let info = self.for_loops.pop().ok_or("NEXT without FOR")?;
 
-        if self.while_loops.last()
-            .is_some_and(|w| w.start > info.start)
-        {
+        if self.while_loops.last().is_some_and(|w| w.start > info.start) {
             return Err("expected WEND before NEXT".into());
         }
 
@@ -271,10 +272,7 @@ impl Compiler {
             self.advance();
 
             if name != info.variable {
-                return Err(format!(
-                    "expected NEXT {}, got NEXT {}",
-                    info.variable, name
-                ));
+                return Err(format!("expected NEXT {}, got NEXT {}", info.variable, name));
             }
         }
 
@@ -302,9 +300,7 @@ impl Compiler {
         self.expression(1)?;
 
         // 조건이 거짓이면 WEND 다음으로 점프
-        let exit_patch = self.emit_arg(
-            Op::JumpIfFalse, 0
-        );
+        let exit_patch = self.emit_arg(Op::JumpIfFalse, 0);
 
         self.while_loops.push(WhileLoop {
             start,
@@ -316,13 +312,10 @@ impl Compiler {
     }
 
     fn wend_statement(&mut self) -> Result<(), String> {
-        let info = self.while_loops.pop()
-            .ok_or("WEND without WHILE")?;
+        let info = self.while_loops.pop().ok_or("WEND without WHILE")?;
 
         // 닫히지 않은 내부 FOR 검사
-        if self.while_loops.last()
-            .is_some_and(|f| f.start > info.start)
-        {
+        if self.while_loops.last().is_some_and(|f| f.start > info.start) {
             return Err("expected NEXT before WEND".into());
         }
 
@@ -370,7 +363,9 @@ impl Compiler {
                 }
             }
 
-            _ => return Err("invalid LIST range".into()),
+            _ => {
+                return Err("invalid LIST range".into());
+            }
         };
 
         if start > end {
@@ -406,11 +401,7 @@ impl Compiler {
                     self.expression(1)?;
                     self.expect(RParen)?;
 
-                    let op = if token == Tab {
-                        Op::PrintTab
-                    } else {
-                        Op::PrintSpc
-                    };
+                    let op = if token == Tab { Op::PrintTab } else { Op::PrintSpc };
 
                     self.emit(op);
                     true
@@ -455,9 +446,9 @@ impl Compiler {
                 // TAB/SPC 뒤의 세미콜론 생략 허용
                 _ if formatting => {}
 
-                _ => return Err(
-                    "expected PRINT separator".into()
-                ),
+                _ => {
+                    return Err("expected PRINT separator".into());
+                }
             }
         }
     }
@@ -479,9 +470,7 @@ impl Compiler {
 
             if self.peek() == &Token::Comma {
                 if index == 2 {
-                    return Err(
-                        "too many LOCATE arguments".into()
-                    );
+                    return Err("too many LOCATE arguments".into());
                 }
 
                 self.advance();
@@ -511,9 +500,7 @@ impl Compiler {
 
             if self.peek() == &Token::Comma {
                 if index == 1 {
-                    return Err(
-                        "too many COLOR arguments".into()
-                    );
+                    return Err("too many COLOR arguments".into());
                 }
 
                 self.advance();
@@ -532,9 +519,9 @@ impl Compiler {
         let a = match self.advance() {
             Token::Ident(name) => name,
 
-            _ => return Err(
-                "expected variable after SWAP".into()
-            ),
+            _ => {
+                return Err("expected variable after SWAP".into());
+            }
         };
 
         self.expect(Token::Comma)?;
@@ -543,9 +530,9 @@ impl Compiler {
         let b = match self.advance() {
             Token::Ident(name) => name,
 
-            _ => return Err(
-                "expected second variable".into()
-            ),
+            _ => {
+                return Err("expected second variable".into());
+            }
         };
 
         // 두 변수의 자료형 검사
@@ -570,41 +557,33 @@ impl Compiler {
     fn data_statement(&mut self) -> Result<(), String> {
         loop {
             let value = match self.advance() {
-                Token::Number(n) => {
-                    Value::Number(n)
-                }
+                Token::Number(n) => { Value::Number(n) }
 
-                Token::StringLit(s) => {
-                    Value::Text(s)
-                }
+                Token::StringLit(s) => { Value::Text(s) }
 
                 Token::Minus => {
                     match self.advance() {
-                        Token::Number(n) => {
-                            Value::Number(-n)
-                        }
+                        Token::Number(n) => { Value::Number(-n) }
 
-                        _ => return Err(
-                            "expected number after '-'".into()
-                        ),
+                        _ => {
+                            return Err("expected number after '-'".into());
+                        }
                     }
                 }
 
                 Token::Plus => {
                     match self.advance() {
-                        Token::Number(n) => {
-                            Value::Number(n)
-                        }
+                        Token::Number(n) => { Value::Number(n) }
 
-                        _ => return Err(
-                            "expected number after '+'".into()
-                        ),
+                        _ => {
+                            return Err("expected number after '+'".into());
+                        }
                     }
                 }
 
-                _ => return Err(
-                    "expected DATA value".into()
-                ),
+                _ => {
+                    return Err("expected DATA value".into());
+                }
             };
 
             self.chunk.data.push(value);
@@ -624,9 +603,9 @@ impl Compiler {
             let name = match self.advance() {
                 Token::Ident(name) => name,
 
-                _ => return Err(
-                    "expected variable after READ".into()
-                ),
+                _ => {
+                    return Err("expected variable after READ".into());
+                }
             };
 
             let (store, slot) = self.lvalue(name)?;
@@ -644,20 +623,12 @@ impl Compiler {
         Ok(())
     }
 
-    fn array_slot(
-        &mut self,
-        name: String,
-    ) -> Result<u32, String> {
-        if let Some(index) = self.chunk.arrays
-            .iter()
-            .position(|n| n == &name)
-        {
+    fn array_slot(&mut self, name: String) -> Result<u32, String> {
+        if let Some(index) = self.chunk.arrays.iter().position(|n| n == &name) {
             return Ok(index as u32);
         }
 
-        let index = u32::try_from(
-            self.chunk.arrays.len()
-        ).map_err(|_| "too many arrays")?;
+        let index = u32::try_from(self.chunk.arrays.len()).map_err(|_| "too many arrays")?;
 
         self.chunk.arrays.push(name);
 
@@ -675,9 +646,7 @@ impl Compiler {
             count += 1;
 
             if count > 8 {
-                return Err(
-                    "too many array dimensions".into()
-                );
+                return Err("too many array dimensions".into());
             }
 
             if self.peek() != &Token::Comma {
@@ -702,9 +671,9 @@ impl Compiler {
             let name = match self.advance() {
                 Token::Ident(name) => name,
 
-                _ => return Err(
-                    "expected array name".into()
-                ),
+                _ => {
+                    return Err("expected array name".into());
+                }
             };
 
             let slot = self.array_slot(name)?;
@@ -722,7 +691,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn on_statement(&mut self) -> Result<(), String> {        
+    fn on_statement(&mut self) -> Result<(), String> {
         if self.peek() == &Token::Key {
             self.advance();
 
@@ -734,10 +703,7 @@ impl Compiler {
             if target == 0 {
                 self.emit(Op::ClearKeyHandler);
             } else {
-                self.emit_line_target(
-                    Op::OnKeyGosub,
-                    target,
-                );
+                self.emit_line_target(Op::OnKeyGosub, target);
             }
 
             return Ok(());
@@ -752,10 +718,7 @@ impl Compiler {
             if target == 0 {
                 self.emit(Op::ClearErrorHandler);
             } else {
-                self.emit_line_target(
-                    Op::SetErrorHandler,
-                    target,
-                );
+                self.emit_line_target(Op::SetErrorHandler, target);
             }
 
             return Ok(());
@@ -769,9 +732,7 @@ impl Compiler {
             Token::Gosub => Op::OnGosub,
 
             other => {
-                return Err(format!(
-                    "expected GOTO or GOSUB, got {other:?}"
-                ));
+                return Err(format!("expected GOTO or GOSUB, got {other:?}"));
             }
         };
 
@@ -788,29 +749,19 @@ impl Compiler {
         }
 
         if targets.len() > 255 {
-            return Err(
-                "too many ON GOTO targets".into()
-            );
+            return Err("too many ON GOTO targets".into());
         }
 
-        let index = u32::try_from(
-            self.chunk.on_tables.len()
-        ).map_err(|_| "too many jump tables")?;
+        let index = u32::try_from(self.chunk.on_tables.len()).map_err(|_| "too many jump tables")?;
 
-        self.chunk.on_tables.push(
-            (self.line, targets)
-        );
+        self.chunk.on_tables.push((self.line, targets));
 
         self.emit_arg(op, index);
 
         Ok(())
     }
 
-    fn emit_line_target(
-        &mut self,
-        op: Op,
-        target: u32,
-    ) {
+    fn emit_line_target(&mut self, op: Op, target: u32) {
         let operand = self.emit_arg(op, 0);
 
         self.fixups.push(Fixup {
@@ -837,17 +788,12 @@ impl Compiler {
                 if target == 0 {
                     self.emit(Op::Resume);
                 } else {
-                    self.emit_line_target(
-                        Op::ResumeAt,
-                        target,
-                    );
+                    self.emit_line_target(Op::ResumeAt, target);
                 }
             }
 
             other => {
-                return Err(format!(
-                    "invalid RESUME target: {other:?}"
-                ));
+                return Err(format!("invalid RESUME target: {other:?}"));
             }
         }
 
@@ -871,9 +817,7 @@ impl Compiler {
             Token::Stop => Op::KeyStop,
 
             other => {
-                return Err(format!(
-                    "expected ON, OFF or STOP, got {other:?}"
-                ));
+                return Err(format!("expected ON, OFF or STOP, got {other:?}"));
             }
         };
 
@@ -881,11 +825,8 @@ impl Compiler {
 
         Ok(())
     }
-    
-    fn string_function(
-        &mut self,
-        id: usize,
-    ) -> Result<(), String> {
+
+    fn string_function(&mut self, id: usize) -> Result<(), String> {
         let (name, min, max) = FUNCTIONS[id];
 
         let mut argc = 0usize;
@@ -896,9 +837,7 @@ impl Compiler {
             if self.peek() != &Token::RParen {
                 loop {
                     if argc >= max {
-                        return Err(format!(
-                            "Too many arguments for {name}"
-                        ));
+                        return Err(format!("Too many arguments for {name}"));
                     }
 
                     self.expression(1)?;
@@ -915,39 +854,96 @@ impl Compiler {
 
             self.expect(Token::RParen)?;
         } else if min != 0 {
-            return Err(format!(
-                "Expected '(' after {name}"
-            ));
+            return Err(format!("Expected '(' after {name}"));
         }
 
         if argc < min || argc > max {
-            return Err(format!(
-                "Wrong number of arguments for {name}"
-            ));
+            return Err(format!("Wrong number of arguments for {name}"));
         }
 
         // 상위 비트: 함수 ID
         // 하위 8비트: 인자 개수
-        let operand = ((id as u32) << 8)
-            | argc as u32;
+        let operand = ((id as u32) << 8) | (argc as u32);
 
         self.emit_arg(Op::CallString, operand);
 
         Ok(())
     }
 
+    fn builtin_function(&mut self, id: usize) -> Result<(), String> {
+        let (name, min, max) = crate::builtins::FUNCTIONS[id];
+
+        let mut argc = 0usize;
+
+        if self.peek() == &Token::LParen {
+            self.advance();
+
+            if self.peek() != &Token::RParen {
+                loop {
+                    if argc >= max {
+                        return Err(format!("Too many arguments for {name}"));
+                    }
+
+                    self.expression(1)?;
+
+                    argc += 1;
+
+                    if self.peek() != &Token::Comma {
+                        break;
+                    }
+
+                    self.advance();
+                }
+            }
+
+            self.expect(Token::RParen)?;
+        } else if min != 0 {
+            return Err(format!("Expected '(' after {name}"));
+        }
+
+        if argc < min || argc > max {
+            return Err(format!("Wrong number of arguments for {name}"));
+        }
+
+        let operand = ((id as u32) << 8) | (argc as u32);
+
+        self.emit_arg(Op::CallBuiltin, operand);
+
+        Ok(())
+    }
+
+    fn randomize_statement(&mut self) -> Result<(), String> {
+        if self.peek() == &Token::Eof {
+            // 인자가 없으면 시스템 시간 사용
+            self.emit_arg(Op::Randomize, 0);
+        } else {
+            self.expression(1)?;
+
+            self.emit_arg(Op::Randomize, 1);
+        }
+
+        Ok(())
+    }
 
     fn statement(&mut self) -> Result<(), String> {
         use Token::*;
         match self.advance() {
-            Eof => return Ok(()),
-            Let => match self.advance() {
-                Ident(name) => self.assignment(name)?,
-                other => return Err(format!("expected variable after LET, got {other:?}")),
-            },
+            Eof => {
+                return Ok(());
+            }
+            Let =>
+                match self.advance() {
+                    Ident(name) => self.assignment(name)?,
+                    other => {
+                        return Err(format!("expected variable after LET, got {other:?}"));
+                    }
+                }
             Ident(name) => self.assignment(name)?,
             Print => self.print_statement()?,
-            Goto => { let target = self.target()?; self.jump_to_line(target); }
+            Goto => {
+                let target = self.target()?;
+                self.jump_to_line(target);
+            }
             If => {
                 self.expression(1)?;
                 self.expect(Then)?;
@@ -961,7 +957,7 @@ impl Compiler {
             For => self.for_statement()?,
             Next => self.next_statement()?,
             While => self.while_statement()?,
-            Wend  => self.wend_statement()?,
+            Wend => self.wend_statement()?,
             Locate => self.locate_statement()?,
             List => self.list_statement()?,
             Color => self.color_statement()?,
@@ -983,9 +979,9 @@ impl Compiler {
                         Semicolon => true,
                         Comma => false,
 
-                        _ => return Err(
-                            "expected ',' or ';' after prompt".into()
-                        ),
+                        _ => {
+                            return Err("expected ',' or ';' after prompt".into());
+                        }
                     };
 
                     // 안내문 출력
@@ -999,19 +995,19 @@ impl Compiler {
                 let name = match self.advance() {
                     Ident(name) => name,
 
-                    _ => return Err(
-                        "expected variable after INPUT".into()
-                    ),
+                    _ => {
+                        return Err("expected variable after INPUT".into());
+                    }
                 };
 
                 let is_string = name.ends_with('$');
                 let (store, slot) = self.lvalue(name)?;
 
                 let op = match (is_string, show_question) {
-                    (false, true)  => Op::Input,
-                    (true, true)   => Op::InputString,
+                    (false, true) => Op::Input,
+                    (true, true) => Op::InputString,
                     (false, false) => Op::InputRaw,
-                    (true, false)  => Op::InputStringRaw,
+                    (true, false) => Op::InputStringRaw,
                 };
 
                 self.emit(op);
@@ -1023,20 +1019,27 @@ impl Compiler {
             Gosub => {
                 let target = self.target()?;
 
-                self.emit_line_target(
-                    Op::Gosub,
-                    target,
-                );
+                self.emit_line_target(Op::Gosub, target);
             }
             Return => {
                 self.emit(Op::Return);
+            }
+            Randomize => {
+                self.randomize_statement()?;
+            }
+            Error => {
+                self.expression(1)?;
+
+                self.emit(Op::RaiseError);
             }
             Stop => self.emit(Op::Stop),
             Cls => self.emit(Op::Cls),
             Tron => self.emit(Op::Tron),
             Troff => self.emit(Op::Troff),
             End => self.emit(Op::Halt),
-            other => return Err(format!("expected statement, got {other:?}")),
+            other => {
+                return Err(format!("expected statement, got {other:?}"));
+            }
         }
         self.expect(Eof)
     }
@@ -1051,8 +1054,10 @@ impl Compiler {
                 self.emit_arg(Op::Constant, index);
             }
             Ident(name) => {
-                if let Some(id) = lookup(&name) {
+                if let Some(id) = crate::string_functions::lookup(&name) {
                     self.string_function(id)?;
+                } else if let Some(id) = crate::builtins::lookup(&name) {
+                    self.builtin_function(id)?;
                 } else if self.peek() == &Token::LParen {
                     let slot = self.array_slot(name)?;
 
@@ -1078,13 +1083,23 @@ impl Compiler {
                 self.expect(RParen)?;
                 self.emit(Op::InputDollar);
             }
-            Minus => { self.expression(4)?; self.emit(Op::Neg); }
+            Minus => {
+                self.expression(4)?;
+                self.emit(Op::Neg);
+            }
             Plus => self.expression(4)?,
-            LParen => { self.expression(1)?; self.expect(RParen)?; }
-            other => return Err(format!("expected expression, got {other:?}")),
+            LParen => {
+                self.expression(1)?;
+                self.expect(RParen)?;
+            }
+            other => {
+                return Err(format!("expected expression, got {other:?}"));
+            }
         }
         while let Some((prec, op)) = infix(self.peek()) {
-            if prec < min_prec { break; }
+            if prec < min_prec {
+                break;
+            }
             self.advance();
             // +1 makes operators at the same precedence left-associative.
             self.expression(prec + 1)?;
@@ -1097,11 +1112,18 @@ impl Compiler {
 fn infix(token: &Token) -> Option<(u8, Op)> {
     use Token::*;
     Some(match token {
-        Eq => (1, Op::Eq), Ne => (1, Op::Ne),
-        Lt => (1, Op::Lt), Le => (1, Op::Le),
-        Gt => (1, Op::Gt), Ge => (1, Op::Ge),
-        Plus => (2, Op::Add), Minus => (2, Op::Sub),
-        Star => (3, Op::Mul), Slash => (3, Op::Div),
-        _ => return None,
+        Eq => (1, Op::Eq),
+        Ne => (1, Op::Ne),
+        Lt => (1, Op::Lt),
+        Le => (1, Op::Le),
+        Gt => (1, Op::Gt),
+        Ge => (1, Op::Ge),
+        Plus => (2, Op::Add),
+        Minus => (2, Op::Sub),
+        Star => (3, Op::Mul),
+        Slash => (3, Op::Div),
+        _ => {
+            return None;
+        }
     })
 }

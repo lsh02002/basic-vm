@@ -2,27 +2,27 @@ use crate::value::Value;
 
 // (함수 이름, 최소 인자 수, 최대 인자 수)
 pub const FUNCTIONS: &[(&str, usize, usize)] = &[
-    ("LEN",      1, 1),
-    ("LEFT$",    2, 2),
-    ("RIGHT$",   2, 2),
-    ("MID$",     2, 3),
-    ("INSTR",    2, 3),
-    ("ASC",      1, 1),
-    ("CHR$",     1, 1),
-    ("STR$",     1, 1),
-    ("VAL",      1, 1),
-    ("HEX$",     1, 1),
-    ("OCT$",     1, 1),
-    ("SPACE$",   1, 1),
-    ("STRING$",  2, 2),
-    ("MKI$",     1, 1),
-    ("MKS$",     1, 1),
-    ("MKD$",     1, 1),
-    ("CVI",      1, 1),
-    ("CVS",      1, 1),
-    ("CVD",      1, 1),
-    ("DATE$",    0, 0),
-    ("TIME$",    0, 0),
+    ("LEN", 1, 1),
+    ("LEFT$", 2, 2),
+    ("RIGHT$", 2, 2),
+    ("MID$", 2, 3),
+    ("INSTR", 2, 3),
+    ("ASC", 1, 1),
+    ("CHR$", 1, 1),
+    ("STR$", 1, 1),
+    ("VAL", 1, 1),
+    ("HEX$", 1, 1),
+    ("OCT$", 1, 1),
+    ("SPACE$", 1, 1),
+    ("STRING$", 2, 2),
+    ("MKI$", 1, 1),
+    ("MKS$", 1, 1),
+    ("MKD$", 1, 1),
+    ("CVI", 1, 1),
+    ("CVS", 1, 1),
+    ("CVD", 1, 1),
+    ("DATE$", 0, 0),
+    ("TIME$", 0, 0),
     ("ENVIRON$", 1, 1),
 ];
 
@@ -44,17 +44,10 @@ fn text(v: &Value) -> Result<&str, String> {
     }
 }
 
-fn integer(
-    v: &Value,
-    min: i64,
-    max: i64,
-) -> Result<i64, String> {
+fn integer(v: &Value, min: i64, max: i64) -> Result<i64, String> {
     let n = number(v)?.round();
 
-    if !n.is_finite()
-        || n < min as f64
-        || n > max as f64
-    {
+    if !n.is_finite() || n < (min as f64) || n > (max as f64) {
         return Err("Illegal function call".into());
     }
 
@@ -69,19 +62,14 @@ fn position(v: &Value) -> Result<usize, String> {
     Ok(integer(v, 1, 255)? as usize)
 }
 
-pub fn call(
-    id: usize,
-    args: &[Value],
-) -> Result<Value, String> {
-    let &(name, min, max) = FUNCTIONS
-        .get(id)
-        .ok_or("Invalid string function")?;
+pub fn call(id: usize, args: &[Value]) -> Result<Value, String> {
+    let &(name, min, max) = FUNCTIONS.get(id).ok_or("Invalid string function")?;
 
     if args.len() < min || args.len() > max {
         return Err("Wrong number of arguments".into());
     }
 
-    use Value::{Number, Text};
+    use Value::{ Number, Text };
 
     let result = match name {
         // 문자열 길이
@@ -104,9 +92,7 @@ pub fn call(
             let s = text(&args[0])?;
             let n = length(&args[1])?;
 
-            let start = s.chars()
-                .count()
-                .saturating_sub(n);
+            let start = s.chars().count().saturating_sub(n);
 
             Text(s.chars().skip(start).collect())
         }
@@ -116,42 +102,22 @@ pub fn call(
             let s = text(&args[0])?;
             let start = position(&args[1])? - 1;
 
-            let count = if args.len() == 3 {
-                length(&args[2])?
-            } else {
-                usize::MAX
-            };
+            let count = if args.len() == 3 { length(&args[2])? } else { usize::MAX };
 
-            Text(
-                s.chars()
-                    .skip(start)
-                    .take(count)
-                    .collect()
-            )
+            Text(s.chars().skip(start).take(count).collect())
         }
 
         // 문자열 검색
         "INSTR" => {
-            let (start, source, target) =
-                if args.len() == 3 {
-                    (
-                        position(&args[0])? - 1,
-                        text(&args[1])?,
-                        text(&args[2])?,
-                    )
-                } else {
-                    (
-                        0,
-                        text(&args[0])?,
-                        text(&args[1])?,
-                    )
-                };
+            let (start, source, target) = if args.len() == 3 {
+                (position(&args[0])? - 1, text(&args[1])?, text(&args[2])?)
+            } else {
+                (0, text(&args[0])?, text(&args[1])?)
+            };
 
-            let source: Vec<char> =
-                source.chars().collect();
+            let source: Vec<char> = source.chars().collect();
 
-            let target: Vec<char> =
-                target.chars().collect();
+            let target: Vec<char> = target.chars().collect();
 
             let result = if start >= source.len() {
                 0
@@ -170,12 +136,9 @@ pub fn call(
 
         // 문자 코드
         "ASC" => {
-            let c = text(&args[0])?
-                .chars()
-                .next()
-                .ok_or("Illegal function call")?;
+            let c = text(&args[0])?.chars().next().ok_or("Illegal function call")?;
 
-            if c as u32 > 255 {
+            if (c as u32) > 255 {
                 return Err("Illegal character code".into());
             }
 
@@ -207,24 +170,18 @@ pub fn call(
         }
 
         // 문자열 -> 숫자
-        "VAL" => {
-            Number(parse_val(text(&args[0])?)?)
-        }
+        "VAL" => { Number(parse_val(text(&args[0])?)?) }
 
         // 16진수 문자열
         "HEX$" => {
-            let n = integer(
-                &args[0], -32768, 65535
-            )? as u16;
+            let n = integer(&args[0], -32768, 65535)? as u16;
 
             Text(format!("{n:X}"))
         }
 
         // 8진수 문자열
         "OCT$" => {
-            let n = integer(
-                &args[0], -32768, 65535
-            )? as u16;
+            let n = integer(&args[0], -32768, 65535)? as u16;
 
             Text(format!("{n:o}"))
         }
@@ -241,15 +198,9 @@ pub fn call(
             let count = length(&args[0])?;
 
             let c = match &args[1] {
-                Number(_) => {
-                    char::from(length(&args[1])? as u8)
-                }
+                Number(_) => { char::from(length(&args[1])? as u8) }
 
-                Text(s) => {
-                    s.chars()
-                        .next()
-                        .ok_or("Illegal function call")?
-                }
+                Text(s) => { s.chars().next().ok_or("Illegal function call")? }
             };
 
             Text(c.to_string().repeat(count))
@@ -257,87 +208,51 @@ pub fn call(
 
         // 정수 바이너리 변환
         "MKI$" => {
-            let n = integer(
-                &args[0], -32768, 32767
-            )? as i16;
+            let n = integer(&args[0], -32768, 32767)? as i16;
 
             Text(bytes_to_text(&n.to_le_bytes()))
         }
 
         "CVI" => {
-            let bytes = read_bytes::<2>(
-                text(&args[0])?
-            )?;
+            let bytes = read_bytes::<2>(text(&args[0])?)?;
 
             Number(i16::from_le_bytes(bytes) as f64)
         }
 
         // MBF 실수 바이너리 변환
-        "MKS$" => {
-            Text(encode_mbf(number(&args[0])?, 4)?)
-        }
+        "MKS$" => { Text(encode_mbf(number(&args[0])?, 4)?) }
 
-        "MKD$" => {
-            Text(encode_mbf(number(&args[0])?, 8)?)
-        }
+        "MKD$" => { Text(encode_mbf(number(&args[0])?, 8)?) }
 
-        "CVS" => {
-            Number(decode_mbf(
-                &read_bytes::<4>(text(&args[0])?)?
-            )?)
-        }
+        "CVS" => { Number(decode_mbf(&read_bytes::<4>(text(&args[0])?)?)?) }
 
-        "CVD" => {
-            Number(decode_mbf(
-                &read_bytes::<8>(text(&args[0])?)?
-            )?)
-        }
+        "CVD" => { Number(decode_mbf(&read_bytes::<8>(text(&args[0])?)?)?) }
 
         // 현재 날짜
-        "DATE$" => {
-            Text(
-                chrono::Local::now()
-                    .format("%m-%d-%Y")
-                    .to_string()
-            )
-        }
+        "DATE$" => { Text(chrono::Local::now().format("%m-%d-%Y").to_string()) }
 
         // 현재 시간
-        "TIME$" => {
-            Text(
-                chrono::Local::now()
-                    .format("%H:%M:%S")
-                    .to_string()
-            )
-        }
+        "TIME$" => { Text(chrono::Local::now().format("%H:%M:%S").to_string()) }
 
         // 환경 변수
         "ENVIRON$" => {
             match &args[0] {
                 Text(name) => {
-                    if name.contains('=')
-                        || name.contains('\0')
-                    {
+                    if name.contains('=') || name.contains('\0') {
                         Text(String::new())
                     } else {
-                        Text(
-                            std::env::var(name)
-                                .unwrap_or_default()
-                        )
+                        Text(std::env::var(name).unwrap_or_default())
                     }
                 }
 
                 Number(_) => {
                     let n = position(&args[0])?;
 
-                    let value = std::env::vars_os()
+                    let value = std::env
+                        ::vars_os()
                         .nth(n - 1)
                         .map(|(k, v)| {
-                            format!(
-                                "{}={}",
-                                k.to_string_lossy(),
-                                v.to_string_lossy()
-                            )
+                            format!("{}={}", k.to_string_lossy(), v.to_string_lossy())
                         })
                         .unwrap_or_default();
 
@@ -346,7 +261,9 @@ pub fn call(
             }
         }
 
-        _ => return Err("Unknown string function".into()),
+        _ => {
+            return Err("Unknown string function".into());
+        }
     };
 
     Ok(result)
@@ -373,7 +290,8 @@ fn parse_val(s: &str) -> Result<f64, String> {
     };
 
     if let Some((base, body)) = radix {
-        let digits: String = body.chars()
+        let digits: String = body
+            .chars()
             .take_while(|c| c.is_digit(base))
             .collect();
 
@@ -381,10 +299,9 @@ fn parse_val(s: &str) -> Result<f64, String> {
             return Ok(0.0);
         }
 
-        let value = u16::from_str_radix(&digits, base)
-            .map_err(|_| "Overflow")?;
+        let value = u16::from_str_radix(&digits, base).map_err(|_| "Overflow")?;
 
-        return Ok(sign * (value as i16) as f64);
+        return Ok(sign * (value as i16 as f64));
     }
 
     let bytes = body.as_bytes();
@@ -427,8 +344,7 @@ fn parse_val(s: &str) -> Result<f64, String> {
 
     let parsed = body[..i].replace('D', "E");
 
-    let n = parsed.parse::<f64>()
-        .unwrap_or(0.0);
+    let n = parsed.parse::<f64>().unwrap_or(0.0);
 
     if !n.is_finite() {
         return Err("Overflow".into());
@@ -438,32 +354,26 @@ fn parse_val(s: &str) -> Result<f64, String> {
 }
 
 fn bytes_to_text(bytes: &[u8]) -> String {
-    bytes.iter()
+    bytes
+        .iter()
         .map(|&b| char::from(b))
         .collect()
 }
 
-fn read_bytes<const N: usize>(
-    s: &str,
-) -> Result<[u8; N], String> {
+fn read_bytes<const N: usize>(s: &str) -> Result<[u8; N], String> {
     let mut result = [0u8; N];
     let mut chars = s.chars();
 
     for byte in &mut result {
-        let c = chars.next()
-            .ok_or("Illegal function call")?;
+        let c = chars.next().ok_or("Illegal function call")?;
 
-        *byte = u8::try_from(c as u32)
-            .map_err(|_| "Invalid binary string")?;
+        *byte = u8::try_from(c as u32).map_err(|_| "Invalid binary string")?;
     }
 
     Ok(result)
 }
 
-fn encode_mbf(
-    n: f64,
-    size: usize,
-) -> Result<String, String> {
+fn encode_mbf(n: f64, size: usize) -> Result<String, String> {
     if !n.is_finite() {
         return Err("Overflow".into());
     }
@@ -474,7 +384,7 @@ fn encode_mbf(
 
     let bits = n.abs().to_bits();
 
-    let exponent = ((bits >> 52) & 0x7FF) as i32;
+    let exponent = ((bits >> 52) & 0x7ff) as i32;
     let fraction = bits & ((1u64 << 52) - 1);
 
     let mut mbf_exp = exponent - 1023 + 129;
@@ -528,28 +438,17 @@ fn decode_mbf(bytes: &[u8]) -> Result<f64, String> {
 
     let mut raw = [0u8; 8];
 
-    raw[..size - 1]
-        .copy_from_slice(&bytes[..size - 1]);
+    raw[..size - 1].copy_from_slice(&bytes[..size - 1]);
 
     let bits = u64::from_le_bytes(raw);
 
     let sign_bit = 1u64 << precision;
 
-    let sign = if bits & sign_bit != 0 {
-        -1.0
-    } else {
-        1.0
-    };
+    let sign = if (bits & sign_bit) != 0 { -1.0 } else { 1.0 };
 
     let fraction = bits & (sign_bit - 1);
 
-    let mantissa = 1.0
-        + fraction as f64 / sign_bit as f64;
+    let mantissa = 1.0 + (fraction as f64) / (sign_bit as f64);
 
-    Ok(
-        sign
-            * mantissa
-            * 2f64.powi(exponent as i32 - 129)
-    )
+    Ok(sign * mantissa * (2f64).powi((exponent as i32) - 129))
 }
-

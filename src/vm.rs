@@ -1,16 +1,10 @@
-use std::io::{self, BufRead, Write};
-use crate::chunk::{Chunk, Op};
+use std::io::{ self, BufRead, Write };
+use crate::chunk::{ Chunk, Op };
 use crate::value::Value;
 use std::time::Duration;
 use crossterm::{
-    event::{
-        self, Event, KeyCode,
-        KeyEventKind, KeyModifiers,
-    },
-    terminal::{
-        enable_raw_mode,
-        disable_raw_mode,
-    },
+    event::{ self, Event, KeyCode, KeyEventKind, KeyModifiers },
+    terminal::{ enable_raw_mode, disable_raw_mode },
 };
 use std::collections::VecDeque;
 use std::io::IsTerminal;
@@ -64,6 +58,10 @@ pub struct Vm {
     return_stack: Vec<ReturnFrame>,
     key_traps: [KeyTrap; 14],
     key_queue: VecDeque<KeyEvent>,
+    rng_state: u32,
+    screen_row: usize,
+    last_error_code: u32,
+    last_error_line: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,25 +78,16 @@ impl Drop for Vm {
 }
 
 impl BasicArray {
-    fn offset(
-        &self,
-        indices: &[usize],
-    ) -> Result<usize, String> {
+    fn offset(&self, indices: &[usize]) -> Result<usize, String> {
         if indices.len() != self.dimensions.len() {
-            return Err(
-                "wrong number of subscripts".into()
-            );
+            return Err("wrong number of subscripts".into());
         }
 
         let mut offset = 0;
 
-        for (&index, &size) in indices.iter()
-            .zip(self.dimensions.iter())
-        {
+        for (&index, &size) in indices.iter().zip(self.dimensions.iter()) {
             if index >= size {
-                return Err(
-                    "subscript out of range".into()
-                );
+                return Err("subscript out of range".into());
             }
 
             offset = offset * size + index;
@@ -114,7 +103,8 @@ impl Vm {
             chunk: chunk.clone(),
             ip: 0,
             stack: Vec::new(),
-            globals: chunk.globals.iter()
+            globals: chunk.globals
+                .iter()
                 .map(|name| {
                     if name.ends_with('$') {
                         Value::Text(String::new())
@@ -127,20 +117,21 @@ impl Vm {
             trace_enabled: false,
             raw_mode: false,
             data_ptr: 0,
-            arrays: (0..chunk.arrays.len())
-                .map(|_| None)
-                .collect(),
+            arrays: (0..chunk.arrays.len()).map(|_| None).collect(),
             error_handler: None,
             error_frame: None,
             return_stack: Vec::new(),
             key_traps: [KeyTrap::default(); 14],
             key_queue: VecDeque::new(),
+            rng_state: 0x50000,
+            screen_row: 1,
+            last_error_code: 0,
+            last_error_line: 0,
         }
     }
 
     fn pop(&mut self) -> Result<Value, String> {
-        self.stack.pop()
-            .ok_or_else(|| "stack underflow".into())
+        self.stack.pop().ok_or_else(|| "stack underflow".into())
     }
 
     fn pop_number(&mut self) -> Result<f64, String> {
@@ -157,15 +148,14 @@ impl Vm {
     }
 
     fn jump(&mut self, target: usize) -> Result<(), String> {
-        if target >= self.chunk.code.len() { return Err("jump out of bounds".into()); }
+        if target >= self.chunk.code.len() {
+            return Err("jump out of bounds".into());
+        }
         self.ip = target;
         Ok(())
     }
 
-    pub fn run(
-    &mut self,
-    out: &mut impl Write,
-    ) -> Result<(), String> {
+    pub fn run(&mut self, out: &mut impl Write) -> Result<(), String> {
         let stdin = io::stdin();
 
         self.run_with_input(&mut stdin.lock(), out)
@@ -174,7 +164,7 @@ impl Vm {
     pub fn run_with_input(
         &mut self,
         input: &mut impl BufRead,
-        out: &mut impl Write,
+        out: &mut impl Write
     ) -> Result<(), String> {
         self.run_until_stop(input, out)?;
         Ok(())
@@ -183,7 +173,7 @@ impl Vm {
     pub fn run_until_stop(
         &mut self,
         input: &mut impl BufRead,
-        out: &mut impl Write,
+        out: &mut impl Write
     ) -> Result<VmStatus, String> {
         let result = self.run_loop(input, out);
 
@@ -203,12 +193,11 @@ impl Vm {
     pub fn run_loop(
         &mut self,
         input: &mut impl BufRead,
-        out: &mut impl Write,
+        out: &mut impl Write
     ) -> Result<VmStatus, String> {
         loop {
-            let is_line_start = self.ip == 0
-                || self.chunk.lines.get(self.ip)
-                    != self.chunk.lines.get(self.ip - 1);
+            let is_line_start =
+                self.ip == 0 || self.chunk.lines.get(self.ip) != self.chunk.lines.get(self.ip - 1);
 
             if is_line_start && self.stack.is_empty() {
                 self.poll_key_traps()?;
@@ -218,30 +207,22 @@ impl Vm {
 
             if self.trace_enabled {
                 if let Some(&line) = self.chunk.lines.get(offset) {
-                    let is_line_start = offset == 0
-                        || self.chunk.lines.get(offset - 1)
-                            .copied() != Some(line);
+                    let is_line_start =
+                        offset == 0 || self.chunk.lines.get(offset - 1).copied() != Some(line);
 
                     let is_implicit_halt =
-                        offset + 1 == self.chunk.code.len()
-                        && self.chunk.code.get(offset)
-                            == Some(&(Op::Halt as u8));
+                        offset + 1 == self.chunk.code.len() &&
+                        self.chunk.code.get(offset) == Some(&(Op::Halt as u8));
 
                     if is_line_start && !is_implicit_halt {
-                        self.write_text(
-                            out,
-                            &format!("[{line}]"),
-                        )?;
+                        self.write_text(out, &format!("[{line}]"))?;
 
-                        out.flush()
-                            .map_err(|e| e.to_string())?;
+                        out.flush().map_err(|e| e.to_string())?;
                     }
                 }
             }
 
-            let opcode = self.chunk.code
-                .get(offset)
-                .and_then(|&byte| Op::decode(byte).ok());
+            let opcode = self.chunk.code.get(offset).and_then(|&byte| Op::decode(byte).ok());
 
             let stack_depth = self.stack.len();
 
@@ -250,18 +231,22 @@ impl Vm {
                 Ok(status) => status,
 
                 Err(e) => {
+                    if e != "Interrupted" {
+                        self.last_error_code = crate::builtins::error_code(&e);
+
+                        self.last_error_line = self.chunk.lines.get(offset).copied().unwrap_or(0);
+                    }
+
                     if let Some(handler) = self.error_handler {
                         // 오류 처리 루틴에서 발생한 오류는
                         // 다시 처리하지 않음
-                        if self.error_frame.is_none()
-                            && e != "Interrupted"
-                            && opcode.is_some()
-                            && offset < self.chunk.lines.len()
+                        if
+                            self.error_frame.is_none() &&
+                            e != "Interrupted" &&
+                            opcode.is_some() &&
+                            offset < self.chunk.lines.len()
                         {
-                            let frame = self.make_error_frame(
-                                offset,
-                                e.clone(),
-                            );
+                            let frame = self.make_error_frame(offset, e.clone());
 
                             self.stack.clear();
 
@@ -273,16 +258,15 @@ impl Vm {
                         }
                     }
 
-                    let line = self.chunk.lines
-                        .get(offset)
-                        .copied()
-                        .unwrap_or(0);
+                    let line = self.chunk.lines.get(offset).copied().unwrap_or(0);
 
-                    return Err(format!(
-                        "line {line} (byte {offset}, \
+                    return Err(
+                        format!(
+                            "line {line} (byte {offset}, \
                         opcode {opcode:?}, \
                         stack depth {stack_depth}): {e}"
-                    ));
+                        )
+                    );
                 }
             };
 
@@ -292,13 +276,9 @@ impl Vm {
                 VmStatus::Stopped => {
                     self.leave_raw_mode()?;
 
-                    let line = self.chunk.lines
-                        .get(offset)
-                        .copied()
-                        .unwrap_or(0);
+                    let line = self.chunk.lines.get(offset).copied().unwrap_or(0);
 
-                    writeln!(out, "Break in {line}")
-                        .map_err(|e| e.to_string())?;
+                    writeln!(out, "Break in {line}").map_err(|e| e.to_string())?;
 
                     self.print_col = 0;
 
@@ -320,9 +300,7 @@ impl Vm {
             Constant => {
                 let index = self.arg()?;
 
-                let value = *self.chunk.constants
-                    .get(index)
-                    .ok_or("invalid constant index")?;
+                let value = *self.chunk.constants.get(index).ok_or("invalid constant index")?;
 
                 self.stack.push(Value::Number(value));
             }
@@ -330,10 +308,7 @@ impl Vm {
             StringConstant => {
                 let index = self.arg()?;
 
-                let value = self.chunk.strings
-                    .get(index)
-                    .ok_or("invalid string index")?
-                    .clone();
+                let value = self.chunk.strings.get(index).ok_or("invalid string index")?.clone();
 
                 self.stack.push(Value::Text(value));
             }
@@ -341,10 +316,7 @@ impl Vm {
             GetGlobal => {
                 let index = self.arg()?;
 
-                let value = self.globals
-                    .get(index)
-                    .ok_or("invalid global index")?
-                    .clone();
+                let value = self.globals.get(index).ok_or("invalid global index")?.clone();
 
                 self.stack.push(value);
             }
@@ -353,24 +325,21 @@ impl Vm {
                 let index = self.arg()?;
                 let value = self.pop()?;
 
-                let name = self.chunk.globals
-                    .get(index)
-                    .ok_or("invalid global index")?;
+                let name = self.chunk.globals.get(index).ok_or("invalid global index")?;
 
                 let expects_string = name.ends_with('$');
                 let is_string = matches!(&value, Value::Text(_));
 
                 if expects_string != is_string {
-                    return Err(format!(
-                        "type mismatch: {name}"
-                    ));
+                    return Err(format!("type mismatch: {name}"));
                 }
 
-                *self.globals
-                    .get_mut(index)
-                    .ok_or("invalid global index")? = value;
+                *self.globals.get_mut(index).ok_or("invalid global index")? = value;
             }
-            Neg => { let value = self.pop_number()?; self.stack.push(Value::Number(-value)); }
+            Neg => {
+                let value = self.pop_number()?;
+                self.stack.push(Value::Number(-value));
+            }
             Print => {
                 let value = self.pop()?.to_string();
 
@@ -393,14 +362,11 @@ impl Vm {
             PrintTab => {
                 let n = self.pop_number()?;
 
-                if !n.is_finite()
-                    || n.fract() != 0.0
-                    || !(1.0..=255.0).contains(&n)
-                {
+                if !n.is_finite() || n.fract() != 0.0 || !(1.0..=255.0).contains(&n) {
                     return Err("invalid TAB position".into());
                 }
 
-                let target = n as usize - 1;
+                let target = (n as usize) - 1;
 
                 // 목표 위치를 이미 지나쳤으면 다음 줄 이동
                 if self.print_col > target {
@@ -415,10 +381,7 @@ impl Vm {
             PrintSpc => {
                 let n = self.pop_number()?;
 
-                if !n.is_finite()
-                    || n.fract() != 0.0
-                    || !(0.0..=255.0).contains(&n)
-                {
+                if !n.is_finite() || n.fract() != 0.0 || !(0.0..=255.0).contains(&n) {
                     return Err("invalid SPC count".into());
                 }
 
@@ -438,17 +401,21 @@ impl Vm {
 
                 for (line, source) in &self.chunk.source_lines {
                     if *line >= start && *line <= end {
-                        writeln!(out, "{} {}", line, source)
-                            .map_err(|e| e.to_string())?;
+                        writeln!(out, "{} {}", line, source).map_err(|e| e.to_string())?;
 
                         self.print_col = 0;
                     }
                 }
             }
-            Jump => { let target = self.arg()?; self.jump(target)?; }
+            Jump => {
+                let target = self.arg()?;
+                self.jump(target)?;
+            }
             JumpIfFalse => {
                 let target = self.arg()?;
-                if self.pop_number()? == 0.0 { self.jump(target)?; }
+                if self.pop_number()? == 0.0 {
+                    self.jump(target)?;
+                }
             }
             ForCheck => {
                 let step = self.pop_number()?;
@@ -466,18 +433,13 @@ impl Vm {
                 self.stack.push(Value::Number(bool_num(condition)));
             }
             ReadData => {
-                let value = self.chunk.data
-                    .get(self.data_ptr)
-                    .ok_or("Out of DATA")?
-                    .clone();
+                let value = self.chunk.data.get(self.data_ptr).ok_or("Out of DATA")?.clone();
 
                 self.data_ptr += 1;
 
                 self.stack.push(value);
             }
-            op @ (Input | InputString |
-                InputRaw | InputStringRaw) => {
-
+            op @ (Input | InputString | InputRaw | InputStringRaw) => {
                 self.leave_raw_mode()?;
 
                 // 기본 물음표 출력 여부
@@ -485,37 +447,27 @@ impl Vm {
                     self.write_text(out, "? ")?;
                 }
 
-                out.flush()
-                    .map_err(|e| e.to_string())?;
+                out.flush().map_err(|e| e.to_string())?;
 
                 let mut buffer = String::new();
 
-                let count = input.read_line(&mut buffer)
-                    .map_err(|e| e.to_string())?;
+                let count = input.read_line(&mut buffer).map_err(|e| e.to_string())?;
 
                 if count == 0 {
                     return Err("unexpected end of input".into());
                 }
 
                 // 문자열 또는 숫자 입력
-                let value = if matches!(
-                    op,
-                    InputString | InputStringRaw
-                ) {
-                    Value::Text(
-                        buffer
-                            .trim_end_matches(&['\r', '\n'][..])
-                            .to_string()
-                    )
+                let value = if matches!(op, InputString | InputStringRaw) {
+                    Value::Text(buffer.trim_end_matches(&['\r', '\n'][..]).to_string())
                 } else {
-                    let number = buffer.trim()
+                    let number = buffer
+                        .trim()
                         .parse::<f64>()
                         .map_err(|_| "expected numeric input")?;
 
                     if !number.is_finite() {
-                        return Err(
-                            "input must be a finite number".into()
-                        );
+                        return Err("input must be a finite number".into());
                     }
 
                     Value::Number(number)
@@ -524,14 +476,13 @@ impl Vm {
                 self.stack.push(value);
 
                 self.print_col = 0;
+
+                self.screen_row = (self.screen_row + 1).min(25);
             }
             PrintString => {
                 let index = self.arg()?;
 
-                let value = self.chunk.strings
-                    .get(index)
-                    .ok_or("invalid string index")?
-                    .clone();
+                let value = self.chunk.strings.get(index).ok_or("invalid string index")?.clone();
 
                 self.write_text(out, &value)?;
                 self.write_text(out, "\n")?;
@@ -540,7 +491,7 @@ impl Vm {
                 let mask = self.arg()?;
 
                 // 스택이므로 역순으로 pop
-                let cursor = if mask & 0b100 != 0 {
+                let cursor = if (mask & 0b100) != 0 {
                     let value = self.pop_number()?;
 
                     if !value.is_finite() {
@@ -552,13 +503,13 @@ impl Vm {
                     None
                 };
 
-                let col = if mask & 0b010 != 0 {
+                let col = if (mask & 0b010) != 0 {
                     Some(self.pop_screen_position(80)?)
                 } else {
                     None
                 };
 
-                let row = if mask & 0b001 != 0 {
+                let row = if (mask & 0b001) != 0 {
                     Some(self.pop_screen_position(25)?)
                 } else {
                     None
@@ -567,108 +518,80 @@ impl Vm {
                 // 커서 위치 이동
                 match (row, col) {
                     (Some(r), Some(c)) => {
-                        write!(out, "\x1b[{r};{c}H")
-                            .map_err(|e| e.to_string())?;
+                        write!(out, "\x1b[{r};{c}H").map_err(|e| e.to_string())?;
                     }
 
                     (Some(r), None) => {
-                        write!(out, "\x1b[{r}d")
-                            .map_err(|e| e.to_string())?;
+                        write!(out, "\x1b[{r}d").map_err(|e| e.to_string())?;
                     }
 
                     (None, Some(c)) => {
-                        write!(out, "\x1b[{c}G")
-                            .map_err(|e| e.to_string())?;
+                        write!(out, "\x1b[{c}G").map_err(|e| e.to_string())?;
                     }
 
                     (None, None) => {}
                 }
 
-                // 기존 TAB/SPC와 출력 위치 동기화
+                // 커서 열 위치 동기화
                 if let Some(c) = col {
-                    self.print_col = c as usize - 1;
+                    self.print_col = (c as usize) - 1;
+                }
+
+                // 커서 행 위치 동기화
+                if let Some(r) = row {
+                    self.screen_row = r as usize;
                 }
 
                 // 커서 표시 여부
                 if let Some(visible) = cursor {
                     if visible {
-                        write!(out, "\x1b[?25h")
-                            .map_err(|e| e.to_string())?;
+                        write!(out, "\x1b[?25h").map_err(|e| e.to_string())?;
                     } else {
-                        write!(out, "\x1b[?25l")
-                            .map_err(|e| e.to_string())?;
+                        write!(out, "\x1b[?25l").map_err(|e| e.to_string())?;
                     }
                 }
 
-                out.flush()
-                    .map_err(|e| e.to_string())?;
+                out.flush().map_err(|e| e.to_string())?;
             }
             Cls => {
-                write!(out, "\x1b[2J\x1b[H")
-                    .map_err(|e| e.to_string())?;
+                write!(out, "\x1b[2J\x1b[H").map_err(|e| e.to_string())?;
 
                 self.print_col = 0;
 
-                out.flush()
-                    .map_err(|e| e.to_string())?;
+                self.screen_row = 1;
+
+                out.flush().map_err(|e| e.to_string())?;
             }
             Color => {
                 const FG: [u8; 16] = [
-                    30, 34, 32, 36,
-                    31, 35, 33, 37,
-                    90, 94, 92, 96,
-                    91, 95, 93, 97,
+                    30, 34, 32, 36, 31, 35, 33, 37, 90, 94, 92, 96, 91, 95, 93, 97,
                 ];
 
-                const BG: [u8; 8] = [
-                    40, 44, 42, 46,
-                    41, 45, 43, 47,
-                ];
+                const BG: [u8; 8] = [40, 44, 42, 46, 41, 45, 43, 47];
 
                 let mask = self.arg()?;
 
                 // 스택이므로 배경색부터 pop
-                let bg = if mask & 0b10 != 0 {
-                    Some(self.pop_color(7)?)
-                } else {
-                    None
-                };
+                let bg = if (mask & 0b10) != 0 { Some(self.pop_color(7)?) } else { None };
 
-                let fg = if mask & 0b01 != 0 {
-                    Some(self.pop_color(31)?)
-                } else {
-                    None
-                };
+                let fg = if (mask & 0b01) != 0 { Some(self.pop_color(31)?) } else { None };
 
                 // 인자가 없으면 기본 색상 복구
                 if mask == 0 {
-                    write!(out, "\x1b[0m")
-                        .map_err(|e| e.to_string())?;
+                    write!(out, "\x1b[0m").map_err(|e| e.to_string())?;
                 }
 
                 if let Some(color) = fg {
-                    let blink = if color >= 16 {
-                        5
-                    } else {
-                        25
-                    };
+                    let blink = if color >= 16 { 5 } else { 25 };
 
-                    write!(
-                        out,
-                        "\x1b[{};{}m",
-                        blink,
-                        FG[color % 16]
-                    )
-                    .map_err(|e| e.to_string())?;
+                    write!(out, "\x1b[{};{}m", blink, FG[color % 16]).map_err(|e| e.to_string())?;
                 }
 
                 if let Some(color) = bg {
-                    write!(out, "\x1b[{}m", BG[color])
-                        .map_err(|e| e.to_string())?;
+                    write!(out, "\x1b[{}m", BG[color]).map_err(|e| e.to_string())?;
                 }
 
-                out.flush()
-                    .map_err(|e| e.to_string())?;
+                out.flush().map_err(|e| e.to_string())?;
             }
             Tron => {
                 self.trace_enabled = true;
@@ -677,8 +600,7 @@ impl Vm {
                 self.trace_enabled = false;
             }
             InkeyString => {
-                out.flush()
-                    .map_err(|e| e.to_string())?;
+                out.flush().map_err(|e| e.to_string())?;
 
                 let key = self.read_inkey()?;
 
@@ -687,21 +609,13 @@ impl Vm {
             InputDollar => {
                 let count = self.pop_number()?;
 
-                if !count.is_finite()
-                    || count.fract() != 0.0
-                    || !(0.0..=255.0).contains(&count)
-                {
-                    return Err(
-                        "illegal INPUT$ length".into()
-                    );
+                if !count.is_finite() || count.fract() != 0.0 || !(0.0..=255.0).contains(&count) {
+                    return Err("illegal INPUT$ length".into());
                 }
 
-                out.flush()
-                    .map_err(|e| e.to_string())?;
+                out.flush().map_err(|e| e.to_string())?;
 
-                let value = self.read_input_chars(
-                    count as usize
-                )?;
+                let value = self.read_input_chars(count as usize)?;
 
                 self.stack.push(Value::Text(value));
             }
@@ -717,17 +631,14 @@ impl Vm {
                 let mut total = 1usize;
 
                 for &size in &dimensions {
-                    total = total.checked_mul(size)
-                        .ok_or("array too large")?;
+                    total = total.checked_mul(size).ok_or("array too large")?;
 
                     if total > 1_000_000 {
                         return Err("array too large".into());
                     }
                 }
 
-                let name = self.chunk.arrays
-                    .get(slot)
-                    .ok_or("invalid array slot")?;
+                let name = self.chunk.arrays.get(slot).ok_or("invalid array slot")?;
 
                 let default = if name.ends_with('$') {
                     Value::Text(String::new())
@@ -735,9 +646,7 @@ impl Vm {
                     Value::Number(0.0)
                 };
 
-                let array = self.arrays
-                    .get_mut(slot)
-                    .ok_or("invalid array slot")?;
+                let array = self.arrays.get_mut(slot).ok_or("invalid array slot")?;
 
                 if array.is_some() {
                     return Err("duplicate DIM".into());
@@ -769,9 +678,7 @@ impl Vm {
                 let value = self.pop()?;
                 let indices = self.pop_array_indices()?;
 
-                let name = self.chunk.arrays
-                    .get(slot)
-                    .ok_or("invalid array slot")?;
+                let name = self.chunk.arrays.get(slot).ok_or("invalid array slot")?;
 
                 let expects_string = name.ends_with('$');
                 let is_string = matches!(&value, Value::Text(_));
@@ -794,17 +701,13 @@ impl Vm {
 
                 let value = self.pop_number()?.round();
 
-                if !value.is_finite()
-                    || !(0.0..=255.0).contains(&value)
-                {
+                if !value.is_finite() || !(0.0..=255.0).contains(&value) {
                     return Err("Illegal function call".into());
                 }
 
                 let index = value as usize;
 
-                let (_, targets) = self.chunk.on_tables
-                    .get(table)
-                    .ok_or("invalid ON jump table")?;
+                let (_, targets) = self.chunk.on_tables.get(table).ok_or("invalid ON jump table")?;
 
                 if index > 0 {
                     if let Some(&target) = targets.get(index - 1) {
@@ -827,11 +730,7 @@ impl Vm {
                 // 오류 처리 루틴 내부에서 비활성화하면
                 // 원래 오류를 다시 발생시킴
                 if let Some(frame) = self.error_frame.take() {
-                    return Err(format!(
-                        "line {}: {}",
-                        frame.line,
-                        frame.message
-                    ));
+                    return Err(format!("line {}: {}", frame.line, frame.message));
                 }
             }
             Resume => {
@@ -850,9 +749,7 @@ impl Vm {
             }
 
             Return => {
-                let frame = self.return_stack
-                    .pop()
-                    .ok_or("RETURN without GOSUB")?;
+                let frame = self.return_stack.pop().ok_or("RETURN without GOSUB")?;
 
                 self.jump(frame.ip)?;
 
@@ -903,57 +800,98 @@ impl Vm {
                 let operand = self.arg()?;
 
                 let id = operand >> 8;
-                let argc = operand & 0xFF;
+                let argc = operand & 0xff;
 
-                let start = self.stack.len()
-                    .checked_sub(argc)
-                    .ok_or("Stack underflow")?;
+                let start = self.stack.len().checked_sub(argc).ok_or("Stack underflow")?;
 
                 let args = self.stack.split_off(start);
 
-                let result = crate::string_functions::call(
-                    id,
-                    &args,
-                )?;
+                let result = crate::string_functions::call(id, &args)?;
 
                 self.stack.push(result);
             }
-            Stop => return Ok(VmStatus::Stopped),
-            Halt => return Ok(VmStatus::Halted),
-            op @ (Add | Sub | Mul | Div |
-        Eq | Ne | Lt | Le | Gt | Ge) => {
-        let rhs = self.pop()?;
-        let lhs = self.pop()?;
+            CallBuiltin => {
+                let operand = self.arg()?;
 
-        let result = match (lhs, rhs) {
-        // 숫자 연산
-        (Value::Number(a), Value::Number(b)) => {
-            Value::Number(match op {
-                Add => a + b,
-                Sub => a - b,
-                Mul => a * b,
+                let id = operand >> 8;
+                let argc = operand & 0xff;
 
-                Div => {
-                    if b == 0.0 {
-                        return Err("division by zero".into());
+                self.call_builtin(id, argc)?;
+            }
+
+            Randomize => {
+                let mode = self.arg()?;
+
+                let seed = if mode == 0 {
+                    use std::time::{ SystemTime, UNIX_EPOCH };
+
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_err(|e| e.to_string())?
+                        .as_nanos() as u64
+                } else {
+                    let n = self.pop_number()?;
+
+                    if !n.is_finite() {
+                        return Err("Illegal function call".into());
                     }
-                    a / b
+
+                    n.to_bits()
+                };
+
+                self.rng_state = ((seed ^ (seed >> 32)) as u32) & 0x00ff_ffff;
+            }
+
+            RaiseError => {
+                let n = self.pop_number()?.round();
+
+                if !n.is_finite() || !(1.0..=254.0).contains(&n) {
+                    return Err("Illegal function call".into());
                 }
 
-                Eq => bool_num(a == b),
-                Ne => bool_num(a != b),
-                Lt => bool_num(a < b),
-                Le => bool_num(a <= b),
-                Gt => bool_num(a > b),
-                Ge => bool_num(a >= b),
+                let code = n as u32;
 
-                _ => unreachable!(),
-            })
-        }
+                return Err(format!("BASIC error {code}"));
+            }
+            Stop => {
+                return Ok(VmStatus::Stopped);
+            }
+            Halt => {
+                return Ok(VmStatus::Halted);
+            }
+            op @ (Add | Sub | Mul | Div | Eq | Ne | Lt | Le | Gt | Ge) => {
+                let rhs = self.pop()?;
+                let lhs = self.pop()?;
 
-        // 문자열 연산
-        (Value::Text(mut a), Value::Text(b)) => {
-            match op {
+                let result = match (lhs, rhs) {
+                    // 숫자 연산
+                    (Value::Number(a), Value::Number(b)) => {
+                        Value::Number(match op {
+                            Add => a + b,
+                            Sub => a - b,
+                            Mul => a * b,
+
+                            Div => {
+                                if b == 0.0 {
+                                    return Err("division by zero".into());
+                                }
+                                a / b
+                            }
+
+                            Eq => bool_num(a == b),
+                            Ne => bool_num(a != b),
+                            Lt => bool_num(a < b),
+                            Le => bool_num(a <= b),
+                            Gt => bool_num(a > b),
+                            Ge => bool_num(a >= b),
+
+                            _ => unreachable!(),
+                        })
+                    }
+
+                    // 문자열 연산
+                    (Value::Text(mut a), Value::Text(b)) => {
+                        match op {
                             Add => {
                                 a.push_str(&b);
                                 Value::Text(a)
@@ -962,14 +900,16 @@ impl Vm {
                             Eq => Value::Number(bool_num(a == b)),
                             Ne => Value::Number(bool_num(a != b)),
 
-                            _ => return Err(
-                                "invalid string operation".into()
-                            ),
+                            _ => {
+                                return Err("invalid string operation".into());
+                            }
                         }
                     }
 
                     // 서로 다른 타입
-                    _ => return Err("type mismatch".into()),
+                    _ => {
+                        return Err("type mismatch".into());
+                    }
                 };
 
                 self.stack.push(result);
@@ -978,27 +918,27 @@ impl Vm {
         Ok(VmStatus::Running)
     }
 
-    fn write_text(
-        &mut self,
-        out: &mut impl Write,
-        text: &str,
-    ) -> Result<(), String> {
+    fn write_text(&mut self, out: &mut impl Write, text: &str) -> Result<(), String> {
         if self.raw_mode {
-            write!(out, "{}", text.replace('\n', "\r\n"))
-                .map_err(|e| e.to_string())?;
+            write!(out, "{}", text.replace('\n', "\r\n")).map_err(|e| e.to_string())?;
         } else {
-            write!(out, "{text}")
-                .map_err(|e| e.to_string())?;
+            write!(out, "{text}").map_err(|e| e.to_string())?;
         }
 
         for c in text.chars() {
             match c {
-                '\n' | '\r' => {
+                '\n' => {
+                    self.print_col = 0;
+
+                    self.screen_row = (self.screen_row + 1).min(25);
+                }
+
+                '\r' => {
                     self.print_col = 0;
                 }
 
                 '\t' => {
-                    self.print_col += 8 - self.print_col % 8;
+                    self.print_col += 8 - (self.print_col % 8);
                 }
 
                 _ => {
@@ -1010,36 +950,20 @@ impl Vm {
         Ok(())
     }
 
-    fn pop_screen_position(
-        &mut self,
-        max: u32,
-    ) -> Result<u32, String> {
+    fn pop_screen_position(&mut self, max: u32) -> Result<u32, String> {
         let value = self.pop_number()?;
 
-        if !value.is_finite()
-            || value.fract() != 0.0
-            || value < 1.0
-            || value > max as f64
-        {
-            return Err(
-                "illegal screen position".into()
-            );
+        if !value.is_finite() || value.fract() != 0.0 || value < 1.0 || value > (max as f64) {
+            return Err("illegal screen position".into());
         }
 
         Ok(value as u32)
     }
 
-   fn pop_color(
-        &mut self,
-        max: usize,
-    ) -> Result<usize, String> {
+    fn pop_color(&mut self, max: usize) -> Result<usize, String> {
         let value = self.pop_number()?;
 
-        if !value.is_finite()
-            || value.fract() != 0.0
-            || value < 0.0
-            || value > max as f64
-        {
+        if !value.is_finite() || value.fract() != 0.0 || value < 0.0 || value > (max as f64) {
             return Err("illegal color value".into());
         }
 
@@ -1056,8 +980,7 @@ impl Vm {
 
     fn enter_raw_mode(&mut self) -> Result<(), String> {
         if !self.raw_mode {
-            enable_raw_mode()
-                .map_err(|e| e.to_string())?;
+            enable_raw_mode().map_err(|e| e.to_string())?;
 
             self.raw_mode = true;
         }
@@ -1067,8 +990,7 @@ impl Vm {
 
     fn leave_raw_mode(&mut self) -> Result<(), String> {
         if self.raw_mode {
-            disable_raw_mode()
-                .map_err(|e| e.to_string())?;
+            disable_raw_mode().map_err(|e| e.to_string())?;
 
             self.raw_mode = false;
         }
@@ -1086,16 +1008,16 @@ impl Vm {
                 KeyCode::Backspace => "\x08".into(),
                 KeyCode::Tab => "\t".into(),
 
-                KeyCode::Up    => "\0H".into(),
-                KeyCode::Down  => "\0P".into(),
-                KeyCode::Left  => "\0K".into(),
+                KeyCode::Up => "\0H".into(),
+                KeyCode::Down => "\0P".into(),
+                KeyCode::Left => "\0K".into(),
                 KeyCode::Right => "\0M".into(),
 
-                KeyCode::F(n) if (1..=10).contains(&n) => {
-                    format!("\0{}", char::from(58 + n))
-                }
+                KeyCode::F(n) if (1..=10).contains(&n) => { format!("\0{}", char::from(58 + n)) }
 
-                _ => continue,
+                _ => {
+                    continue;
+                }
             };
 
             return Ok(value);
@@ -1104,10 +1026,7 @@ impl Vm {
         Ok(String::new())
     }
 
-    fn read_input_chars(
-        &mut self,
-        count: usize,
-    ) -> Result<String, String> {
+    fn read_input_chars(&mut self, count: usize) -> Result<String, String> {
         let mut result = String::new();
 
         while result.chars().count() < count {
@@ -1122,7 +1041,9 @@ impl Vm {
                 KeyCode::Esc => '\x1b',
                 KeyCode::Backspace => '\x08',
 
-                _ => continue,
+                _ => {
+                    continue;
+                }
             };
 
             result.push(ch);
@@ -1131,15 +1052,10 @@ impl Vm {
         Ok(result)
     }
 
-    fn pop_array_indices(
-        &mut self,
-    ) -> Result<Vec<usize>, String> {
+    fn pop_array_indices(&mut self) -> Result<Vec<usize>, String> {
         let rank = self.pop_number()?;
 
-        if !rank.is_finite()
-            || rank.fract() != 0.0
-            || !(1.0..=8.0).contains(&rank)
-        {
+        if !rank.is_finite() || rank.fract() != 0.0 || !(1.0..=8.0).contains(&rank) {
             return Err("invalid array rank".into());
         }
 
@@ -1148,13 +1064,8 @@ impl Vm {
         for _ in 0..rank as usize {
             let n = self.pop_number()?;
 
-            if !n.is_finite()
-                || n.fract() != 0.0
-                || !(0.0..=1000000.0).contains(&n)
-            {
-                return Err(
-                    "invalid array subscript".into()
-                );
+            if !n.is_finite() || n.fract() != 0.0 || !(0.0..=1000000.0).contains(&n) {
+                return Err("invalid array subscript".into());
             }
 
             indices.push(n as usize);
@@ -1165,28 +1076,20 @@ impl Vm {
         Ok(indices)
     }
 
-    fn make_error_frame(
-        &self,
-        offset: usize,
-        message: String,
-    ) -> ErrorFrame {
+    fn make_error_frame(&self, offset: usize, message: String) -> ErrorFrame {
         let line = self.chunk.lines[offset];
 
         let mut retry = offset;
 
         // 현재 BASIC 행의 시작 주소
-        while retry > 0
-            && self.chunk.lines[retry - 1] == line
-        {
+        while retry > 0 && self.chunk.lines[retry - 1] == line {
             retry -= 1;
         }
 
         // 다음 BASIC 행의 시작 주소
         let mut next = offset + 1;
 
-        while next < self.chunk.lines.len()
-            && self.chunk.lines[next] == line
-        {
+        while next < self.chunk.lines.len() && self.chunk.lines[next] == line {
             next += 1;
         }
 
@@ -1203,14 +1106,8 @@ impl Vm {
         }
     }
 
-    fn resume_error(
-        &mut self,
-        explicit: Option<usize>,
-        resume_next: bool,
-    ) -> Result<(), String> {
-        let frame = self.error_frame
-            .take()
-            .ok_or("RESUME without error")?;
+    fn resume_error(&mut self, explicit: Option<usize>, resume_next: bool) -> Result<(), String> {
+        let frame = self.error_frame.take().ok_or("RESUME without error")?;
 
         let target = if let Some(address) = explicit {
             address
@@ -1241,54 +1138,42 @@ impl Vm {
     fn pop_key_index(&mut self) -> Result<usize, String> {
         let n = self.pop_number()?;
 
-        if !n.is_finite()
-            || n.fract() != 0.0
-            || !(1.0..=14.0).contains(&n)
-        {
+        if !n.is_finite() || n.fract() != 0.0 || !(1.0..=14.0).contains(&n) {
             return Err("Illegal key number".into());
         }
 
-        Ok(n as usize - 1)
+        Ok((n as usize) - 1)
     }
 
     fn key_index(code: KeyCode) -> Option<usize> {
         match code {
-            KeyCode::F(n) if (1..=10).contains(&n) => {
-                Some(n as usize - 1)
-            }
+            KeyCode::F(n) if (1..=10).contains(&n) => { Some((n as usize) - 1) }
 
-            KeyCode::Up    => Some(10),
-            KeyCode::Left  => Some(11),
+            KeyCode::Up => Some(10),
+            KeyCode::Left => Some(11),
             KeyCode::Right => Some(12),
-            KeyCode::Down  => Some(13),
+            KeyCode::Down => Some(13),
 
             _ => None,
         }
     }
 
-    fn read_terminal_key(
-        &mut self,
-        blocking: bool,
-    ) -> Result<Option<KeyEvent>, String> {
+    fn read_terminal_key(&mut self, blocking: bool) -> Result<Option<KeyEvent>, String> {
         self.enter_raw_mode()?;
 
         loop {
-            if !blocking
-                && !event::poll(Duration::ZERO)
-                    .map_err(|e| e.to_string())?
-            {
+            if !blocking && !event::poll(Duration::ZERO).map_err(|e| e.to_string())? {
                 return Ok(None);
             }
 
-            if let Event::Key(key) = event::read()
-                .map_err(|e| e.to_string())?
-            {
+            if let Event::Key(key) = event::read().map_err(|e| e.to_string())? {
                 if key.kind == KeyEventKind::Release {
                     continue;
                 }
 
-                if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && matches!(key.code, KeyCode::Char('c' | 'C'))
+                if
+                    key.modifiers.contains(KeyModifiers::CONTROL) &&
+                    matches!(key.code, KeyCode::Char('c' | 'C'))
                 {
                     return Err("Interrupted".into());
                 }
@@ -1324,9 +1209,9 @@ impl Vm {
             return Ok(());
         }
 
-        let enabled = self.key_traps.iter().any(|trap| {
-            trap.target.is_some() && trap.mode != KeyMode::Off
-        });
+        let enabled = self.key_traps
+            .iter()
+            .any(|trap| { trap.target.is_some() && trap.mode != KeyMode::Off });
 
         if !enabled || !io::stdin().is_terminal() {
             return Ok(());
@@ -1347,10 +1232,7 @@ impl Vm {
         for index in 0..self.key_traps.len() {
             let trap = self.key_traps[index];
 
-            if trap.mode != KeyMode::On
-                || !trap.pending
-                || trap.active
-            {
+            if trap.mode != KeyMode::On || !trap.pending || trap.active {
                 continue;
             }
 
@@ -1374,10 +1256,7 @@ impl Vm {
         Ok(())
     }
 
-    fn next_input_key(
-        &mut self,
-        blocking: bool,
-    ) -> Result<Option<KeyEvent>, String> {
+    fn next_input_key(&mut self, blocking: bool) -> Result<Option<KeyEvent>, String> {
         if let Some(key) = self.key_queue.pop_front() {
             return Ok(Some(key));
         }
@@ -1392,6 +1271,98 @@ impl Vm {
             }
         }
     }
+
+    fn random_next(&mut self) -> f64 {
+        self.rng_state = self.rng_state.wrapping_mul(214013).wrapping_add(2531011) & 0x00ff_ffff;
+
+        (self.rng_state as f64) / 16777216.0
+    }
+
+    fn random_value(&mut self, n: f64) -> Result<f64, String> {
+        if !n.is_finite() {
+            return Err("Illegal function call".into());
+        }
+
+        // RND(0): 기존 난수 반환
+        if n == 0.0 {
+            return Ok((self.rng_state as f64) / 16777216.0);
+        }
+
+        // RND(음수): 시드 재설정
+        if n < 0.0 {
+            let value = n.abs() as f32;
+
+            if !value.is_finite() {
+                return Err("Overflow".into());
+            }
+
+            let bits = value.to_bits();
+
+            self.rng_state = (bits & 0x007f_ffff) | 0x0080_0000;
+        }
+
+        // RND(양수): 새 난수 생성
+        Ok(self.random_next())
+    }
+
+    fn call_builtin(&mut self, id: usize, argc: usize) -> Result<(), String> {
+        let &(name, min, max) = crate::builtins::FUNCTIONS
+            .get(id)
+            .ok_or("Invalid builtin function")?;
+
+        if argc < min || argc > max {
+            return Err("Wrong number of arguments".into());
+        }
+
+        let mut args = Vec::new();
+
+        for _ in 0..argc {
+            args.push(self.pop_number()?);
+        }
+
+        args.reverse();
+
+        let result = match name {
+            "RND" => {
+                let n = args.first().copied().unwrap_or(1.0);
+
+                self.random_value(n)?
+            }
+
+            "TIMER" => {
+                use chrono::Timelike;
+
+                let now = chrono::Local::now();
+
+                (now.num_seconds_from_midnight() as f64) +
+                    (now.nanosecond() as f64) / 1_000_000_000.0
+            }
+
+            "POS" => {
+                // print_col은 0부터 시작
+                (self.print_col as f64) + 1.0
+            }
+
+            "CSRLIN" => { self.screen_row as f64 }
+
+            "ERR" => { self.last_error_code as f64 }
+
+            "ERL" => { self.last_error_line as f64 }
+
+            // 일반 수학 함수
+            _ => {
+                let x = args.first().copied().ok_or("Missing argument")?;
+
+                crate::builtins::math(name, x)?
+            }
+        };
+
+        self.stack.push(Value::Number(result));
+
+        Ok(())
+    }
 }
 
-fn bool_num(value: bool) -> f64 { if value { 1.0 } else { 0.0 } }
+fn bool_num(value: bool) -> f64 {
+    if value { 1.0 } else { 0.0 }
+}

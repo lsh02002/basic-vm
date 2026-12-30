@@ -1,5 +1,5 @@
-use std::io::{self, Read};
-use basic_vm::{compiler::compile, vm::Vm};
+use std::io::{ self, Read };
+use basic_vm::{ compiler::compile, vm::Vm };
 
 fn main() {
     if let Err(error) = run() {
@@ -13,9 +13,13 @@ fn run() -> Result<(), String> {
     let mut path = None;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
-            "--dump" => dump = true,
+            "--dump" => {
+                dump = true;
+            }
             "--help" | "-h" => {
-                println!("Usage: basic-vm [--dump] <file.bas|->\n  -       read program from stdin\n  --dump  disassemble bytecode to stderr before running");
+                println!(
+                    "Usage: basic-vm [--dump] <file.bas|->\n  -       read program from stdin\n  --dump  disassemble bytecode to stderr before running"
+                );
                 return Ok(());
             }
             _ => {
@@ -30,12 +34,17 @@ fn run() -> Result<(), String> {
     };
     let source = if path == "-" {
         let mut source = String::new();
-        io::stdin().read_to_string(&mut source).map_err(|e| e.to_string())?;
+        io
+            ::stdin()
+            .read_to_string(&mut source)
+            .map_err(|e| e.to_string())?;
         source
     } else {
         std::fs::read_to_string(path).map_err(|e| e.to_string())?
     };
     let chunk = compile(&source)?;
-    if dump { eprint!("{}", chunk.disassemble()?); }
+    if dump {
+        eprint!("{}", chunk.disassemble()?);
+    }
     Vm::new(&chunk).run(&mut io::stdout().lock())
 }

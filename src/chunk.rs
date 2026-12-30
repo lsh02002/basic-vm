@@ -115,7 +115,7 @@ pub enum Op {
     SetTime,
     PrintUsing,
     PlayMusic,
-    Sound
+    Sound,
 }
 
 impl Op {
@@ -148,13 +148,13 @@ impl Op {
             InputString,
             PrintComma,
             PrintSemi,
-            List,
-            Stop,
             PrintTab,
             PrintSpc,
             PrintNewline,
             PrintZone,
             Locate,
+            List,
+            Stop,
             Cls,
             Color,
             InputRaw,
@@ -238,8 +238,8 @@ impl Op {
             Sound,
         ];
 
-        OPS.into_iter()
-            .find(|op| (*op as u8) == byte)
+        OPS.get(byte as usize)
+            .copied()
             .ok_or_else(|| format!("unknown opcode {byte}"))
     }
 

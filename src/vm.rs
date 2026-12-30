@@ -242,12 +242,14 @@ impl Vm {
                 graphics.tick()?;
             }
 
-            let is_statement_start = self.chunk.statements
-                .binary_search_by_key(&self.ip, |statement| statement.start)
-                .is_ok();
+            if self.stack.is_empty() && self.fn_stack.is_empty() {
+                let is_statement_start = self.chunk.statements
+                    .binary_search_by_key(&self.ip, |statement| statement.start)
+                    .is_ok();
 
-            if is_statement_start && self.stack.is_empty() && self.fn_stack.is_empty() {
-                self.poll_key_traps()?;
+                if is_statement_start {
+                    self.poll_key_traps()?;
+                }
             }
 
             let offset = self.ip;

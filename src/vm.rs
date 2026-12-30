@@ -18,6 +18,13 @@ struct BasicArray {
     values: Vec<Value>,
 }
 
+struct ErrorFrame {
+    line: u32,
+    retry: usize,
+    next: usize,
+    message: String,
+}
+
 pub struct Vm {
     chunk: Chunk,
     ip: usize,
@@ -28,6 +35,9 @@ pub struct Vm {
     raw_mode: bool,
     data_ptr: usize,
     arrays: Vec<Option<BasicArray>>,
+    error_handler: Option<usize>,
+    error_frame: Option<ErrorFrame>,
+    return_stack: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +104,9 @@ impl Vm {
             arrays: (0..chunk.arrays.len())
                 .map(|_| None)
                 .collect(),
+            error_handler: None,
+            error_frame: None,
+            return_stack: Vec::new(),
         }
     }
 
@@ -197,19 +210,45 @@ impl Vm {
             let stack_depth = self.stack.len();
 
             // step은 반복당 반드시 한 번만 호출
-            let status = self.step(input, out)
-                .map_err(|e| {
+            let status = match self.step(input, out) {
+                Ok(status) => status,
+
+                Err(e) => {
+                    if let Some(handler) = self.error_handler {
+                        // 오류 처리 루틴에서 발생한 오류는
+                        // 다시 처리하지 않음
+                        if self.error_frame.is_none()
+                            && e != "Interrupted"
+                            && opcode.is_some()
+                            && offset < self.chunk.lines.len()
+                        {
+                            let frame = self.make_error_frame(
+                                offset,
+                                e.clone(),
+                            );
+
+                            self.stack.clear();
+
+                            self.error_frame = Some(frame);
+
+                            self.jump(handler)?;
+
+                            continue;
+                        }
+                    }
+
                     let line = self.chunk.lines
                         .get(offset)
                         .copied()
                         .unwrap_or(0);
 
-                    format!(
+                    return Err(format!(
                         "line {line} (byte {offset}, \
                         opcode {opcode:?}, \
                         stack depth {stack_depth}): {e}"
-                    )
-                })?;
+                    ));
+                }
+            };
 
             match status {
                 VmStatus::Running => {}
@@ -714,6 +753,72 @@ impl Vm {
 
                 array.values[offset] = value;
             }
+            op @ (OnGoto | OnGosub) => {
+                let table = self.arg()?;
+
+                let value = self.pop_number()?.round();
+
+                if !value.is_finite()
+                    || !(0.0..=255.0).contains(&value)
+                {
+                    return Err("Illegal function call".into());
+                }
+
+                let index = value as usize;
+
+                let (_, targets) = self.chunk.on_tables
+                    .get(table)
+                    .ok_or("invalid ON jump table")?;
+
+                if index > 0 {
+                    if let Some(&target) = targets.get(index - 1) {
+                        if op == OnGosub {
+                            self.gosub(target as usize)?;
+                        } else {
+                            self.jump(target as usize)?;
+                        }
+                    }
+                }
+            }
+            SetErrorHandler => {
+                let target = self.arg()?;
+
+                self.error_handler = Some(target);
+            }
+            ClearErrorHandler => {
+                self.error_handler = None;
+
+                // 오류 처리 루틴 내부에서 비활성화하면
+                // 원래 오류를 다시 발생시킴
+                if let Some(frame) = self.error_frame.take() {
+                    return Err(format!(
+                        "line {}: {}",
+                        frame.line,
+                        frame.message
+                    ));
+                }
+            }
+            Resume => {
+                self.resume_error(None, false)?;
+            }
+            ResumeNext => {
+                self.resume_error(None, true)?;
+            }
+            ResumeAt => {
+                let target = self.arg()?;
+                self.resume_error(Some(target), false)?;
+            }
+            Gosub => {
+                let target = self.arg()?;
+                self.gosub(target)?;
+            }
+
+            Return => {
+                let target = self.return_stack
+                    .pop()
+                    .ok_or("RETURN without GOSUB")?;
+                self.jump(target)?;
+            }
             Stop => return Ok(VmStatus::Stopped),
             Halt => return Ok(VmStatus::Halted),
             op @ (Add | Sub | Mul | Div |
@@ -1003,6 +1108,76 @@ impl Vm {
         indices.reverse();
 
         Ok(indices)
+    }
+
+    fn make_error_frame(
+        &self,
+        offset: usize,
+        message: String,
+    ) -> ErrorFrame {
+        let line = self.chunk.lines[offset];
+
+        let mut retry = offset;
+
+        // 현재 BASIC 행의 시작 주소
+        while retry > 0
+            && self.chunk.lines[retry - 1] == line
+        {
+            retry -= 1;
+        }
+
+        // 다음 BASIC 행의 시작 주소
+        let mut next = offset + 1;
+
+        while next < self.chunk.lines.len()
+            && self.chunk.lines[next] == line
+        {
+            next += 1;
+        }
+
+        // 마지막 행이면 implicit HALT로 이동
+        if next >= self.chunk.code.len() {
+            next = self.chunk.code.len() - 1;
+        }
+
+        ErrorFrame {
+            line,
+            retry,
+            next,
+            message,
+        }
+    }
+
+    fn resume_error(
+        &mut self,
+        explicit: Option<usize>,
+        resume_next: bool,
+    ) -> Result<(), String> {
+        let frame = self.error_frame
+            .take()
+            .ok_or("RESUME without error")?;
+
+        let target = if let Some(address) = explicit {
+            address
+        } else if resume_next {
+            frame.next
+        } else {
+            frame.retry
+        };
+
+        self.stack.clear();
+
+        self.jump(target)
+    }
+
+    fn gosub(&mut self, target: usize) -> Result<(), String> {
+        let return_ip = self.ip;
+
+        self.jump(target)?;
+
+        self.return_stack.push(return_ip);
+
+        Ok(())
     }
 }
 

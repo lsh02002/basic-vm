@@ -21,13 +21,22 @@ pub enum Op {
     DimArray,
     GetArray,
     SetArray,
+    OnGoto,
+    SetErrorHandler,
+    ClearErrorHandler,
+    Resume,
+    ResumeNext,
+    ResumeAt,
+    Gosub,
+    Return,
+    OnGosub,
 }
 
 impl Op {
     pub fn decode(byte: u8) -> Result<Self, String> {
         use Op::*;
 
-        const OPS: [Op; 44] = [
+        const OPS: [Op; 53] = [
             Constant, GetGlobal, SetGlobal,
             Add, Sub, Mul, Div, Neg,
             Eq, Ne, Lt, Le, Gt, Ge,
@@ -45,6 +54,15 @@ impl Op {
             DimArray,
             GetArray,
             SetArray,
+            OnGoto,
+            SetErrorHandler,
+            ClearErrorHandler,
+            Resume,
+            ResumeNext,
+            ResumeAt,
+            Gosub,
+            Return,
+            OnGosub,
         ];
 
         OPS.into_iter()
@@ -67,6 +85,11 @@ impl Op {
                 | Self::DimArray
                 | Self::GetArray
                 | Self::SetArray
+                | Self::OnGoto
+                | Self::SetErrorHandler
+                | Self::ResumeAt
+                | Self::Gosub                
+                | Self::OnGosub
         )
     }
 }
@@ -82,6 +105,7 @@ pub struct Chunk {
     pub source_lines: Vec<(u32, String)>,
     pub data: Vec<Value>,
     pub arrays: Vec<String>,
+    pub on_tables: Vec<(u32, Vec<u32>)>,
 }
 
 impl Chunk {

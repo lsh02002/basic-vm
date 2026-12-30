@@ -53,11 +53,30 @@ pub fn compile(source: &str) -> Result<Chunk, String> {
 
     // Empty programs, comment-only tail lines, and fallthrough stop here.
     compiler.emit(Op::Halt);
+
     for fix in &compiler.fixups {
         let address = *compiler.labels.get(&fix.target)
             .ok_or_else(|| format!("line {}: undefined target {}", fix.line, fix.target))?;
         compiler.chunk.patch(fix.operand, address);
     }
+
+    for (line, targets) in &mut compiler.chunk.on_tables {
+        for target in targets {
+            let address = compiler.labels
+                .get(target)
+                .copied()
+                .ok_or_else(|| {
+                    format!(
+                        "line {}: undefined target {}",
+                        line,
+                        target
+                    )
+                })?;
+
+            *target = address;
+        }
+    }
+
     Ok(compiler.chunk)
 }
 
@@ -134,8 +153,7 @@ impl Compiler {
     }
 
     fn jump_to_line(&mut self, target: u32) {
-        let operand = self.emit_arg(Op::Jump, 0);
-        self.fixups.push(Fixup { operand, target, line: self.line });
+        self.emit_line_target(Op::Jump, target);
     }
 
     fn lvalue(
@@ -700,6 +718,119 @@ impl Compiler {
         Ok(())
     }
 
+    fn on_statement(&mut self) -> Result<(), String> {
+        // ON ERROR GOTO
+        if self.peek() == &Token::Error {
+            self.advance();
+            self.expect(Token::Goto)?;
+
+            let target = self.target()?;
+
+            if target == 0 {
+                self.emit(Op::ClearErrorHandler);
+            } else {
+                self.emit_line_target(
+                    Op::SetErrorHandler,
+                    target,
+                );
+            }
+
+            return Ok(());
+        }
+
+        // ON expression GOTO
+        self.expression(1)?;
+
+        let op = match self.advance() {
+            Token::Goto => Op::OnGoto,
+            Token::Gosub => Op::OnGosub,
+
+            other => {
+                return Err(format!(
+                    "expected GOTO or GOSUB, got {other:?}"
+                ));
+            }
+        };
+
+        let mut targets = Vec::new();
+
+        loop {
+            targets.push(self.target()?);
+
+            if self.peek() != &Token::Comma {
+                break;
+            }
+
+            self.advance();
+        }
+
+        if targets.len() > 255 {
+            return Err(
+                "too many ON GOTO targets".into()
+            );
+        }
+
+        let index = u32::try_from(
+            self.chunk.on_tables.len()
+        ).map_err(|_| "too many jump tables")?;
+
+        self.chunk.on_tables.push(
+            (self.line, targets)
+        );
+
+        self.emit_arg(op, index);
+
+        Ok(())
+    }
+
+    fn emit_line_target(
+        &mut self,
+        op: Op,
+        target: u32,
+    ) {
+        let operand = self.emit_arg(op, 0);
+
+        self.fixups.push(Fixup {
+            operand,
+            target,
+            line: self.line,
+        });
+    }
+
+    fn resume_statement(&mut self) -> Result<(), String> {
+        match self.peek().clone() {
+            Token::Eof => {
+                self.emit(Op::Resume);
+            }
+
+            Token::Next => {
+                self.advance();
+                self.emit(Op::ResumeNext);
+            }
+
+            Token::Number(_) => {
+                let target = self.target()?;
+
+                if target == 0 {
+                    self.emit(Op::Resume);
+                } else {
+                    self.emit_line_target(
+                        Op::ResumeAt,
+                        target,
+                    );
+                }
+            }
+
+            other => {
+                return Err(format!(
+                    "invalid RESUME target: {other:?}"
+                ));
+            }
+        }
+
+        Ok(())
+    }
+
     fn statement(&mut self) -> Result<(), String> {
         use Token::*;
         match self.advance() {
@@ -732,6 +863,8 @@ impl Compiler {
             Data => self.data_statement()?,
             Read => self.read_statement()?,
             Dim => self.dim_statement()?,
+            On => self.on_statement()?,
+            Resume => self.resume_statement()?,
             Input => {
                 let mut show_question = true;
 
@@ -779,6 +912,17 @@ impl Compiler {
             }
             InkeyString => {
                 self.emit(Op::InkeyString);
+            }
+            Gosub => {
+                let target = self.target()?;
+
+                self.emit_line_target(
+                    Op::Gosub,
+                    target,
+                );
+            }
+            Return => {
+                self.emit(Op::Return);
             }
             Stop => self.emit(Op::Stop),
             Cls => self.emit(Op::Cls),

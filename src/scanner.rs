@@ -14,6 +14,11 @@ pub enum Token {
     Read,
     Data,
     Dim,
+    On,
+    Error,
+    Resume,
+    Gosub,
+    Return,
 }
 
 pub fn scan(source: &str) -> Result<Vec<Token>, String> {
@@ -73,6 +78,11 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                     "READ" => Read,
                     "DATA" => Data,
                     "DIM" => Dim,
+                    "ON" => On,
+                    "ERROR" => Error,
+                    "RESUME" => Resume,
+                    "GOSUB" => Gosub,
+                    "RETURN" => Return,
                     "GOTO" => Goto, "END" => End, _ => Ident(word),                    
                 }
             }

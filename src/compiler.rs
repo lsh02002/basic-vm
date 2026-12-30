@@ -174,6 +174,9 @@ impl Compiler {
     }
 
     fn global(&mut self, name: String) -> Result<u32, String> {
+        if name.starts_with("FN") {
+            return Err(format!("{name} is a reserved function name"));
+        }
         if
             crate::builtins::lookup(&name).is_some() ||
             crate::string_functions::lookup(&name).is_some()
@@ -654,6 +657,9 @@ impl Compiler {
     }
 
     fn array_slot(&mut self, name: String) -> Result<u32, String> {
+        if name.starts_with("FN") {
+            return Err(format!("{name} is a reserved function name"));
+        }
         if
             crate::builtins::lookup(&name).is_some() ||
             crate::string_functions::lookup(&name).is_some()
@@ -1072,8 +1078,12 @@ impl Compiler {
 
     fn def_type_statement(&mut self, kind: BasicType) -> Result<(), String> {
         // 현재 구현에서는 변수 사용 전에만 선언 허용
-        if !self.chunk.globals.is_empty() || !self.chunk.arrays.is_empty() {
-            return Err("DEF type must precede variable use".into());
+        if
+            !self.chunk.globals.is_empty() ||
+            !self.chunk.arrays.is_empty() ||
+            !self.chunk.function_names.is_empty()
+        {
+            return Err("DEF type must precede variable and function use".into());
         }
 
         loop {
@@ -1110,9 +1120,7 @@ impl Compiler {
             Token::Ident(name) if name.starts_with("FN") => name,
 
             other => {
-                return Err(format!(
-                    "expected function name, got {other:?}"
-                ));
+                return Err(format!("expected function name, got {other:?}"));
             }
         };
 
@@ -1132,9 +1140,7 @@ impl Compiler {
                         Token::Ident(name) => name,
 
                         other => {
-                            return Err(format!(
-                                "expected parameter, got {other:?}"
-                            ));
+                            return Err(format!("expected parameter, got {other:?}"));
                         }
                     };
 
@@ -1147,13 +1153,8 @@ impl Compiler {
                         return Err("too many parameters".into());
                     }
 
-                    if params.insert(
-                        param.clone(),
-                        index as u32,
-                    ).is_some() {
-                        return Err(format!(
-                            "duplicate parameter {param}"
-                        ));
+                    if params.insert(param.clone(), index as u32).is_some() {
+                        return Err(format!("duplicate parameter {param}"));
                     }
 
                     param_types.push(kind);
@@ -1171,9 +1172,9 @@ impl Compiler {
 
         self.expect(Token::Eq)?;
 
-        let definition = u32::try_from(
-            self.chunk.functions.len()
-        ).map_err(|_| "too many function definitions")?;
+        let definition = u32
+            ::try_from(self.chunk.functions.len())
+            .map_err(|_| "too many function definitions")?;
 
         // DEF FN 실행 시 함수 활성화
         self.emit_arg(Op::DefineFn, definition);
@@ -1318,6 +1319,9 @@ impl Compiler {
 
                 self.emit(Op::RaiseError);
             }
+            Screen => self.screen_statement()?,
+            Pset => self.pixel_statement(Op::Pset)?,
+            Preset => self.pixel_statement(Op::Preset)?,
             Stop => self.emit(Op::Stop),
             Cls => self.emit(Op::Cls),
             Tron => self.emit(Op::Tron),
@@ -1364,33 +1368,22 @@ impl Compiler {
             Ident(name) => {
                 if name.starts_with("FN") {
                     self.user_function_call(&name)?;
-
                 } else if let Some(slot) = self.local_slot(&name) {
                     if self.peek() == &Token::LParen {
-                        return Err(
-                            "function parameter cannot be indexed".into()
-                        );
+                        return Err("function parameter cannot be indexed".into());
                     }
 
                     self.emit_arg(Op::GetLocal, slot);
-
-                } else if let Some(id) =
-                    crate::string_functions::lookup(&name)
-                {
+                } else if let Some(id) = crate::string_functions::lookup(&name) {
                     self.string_function(id)?;
-
-                } else if let Some(id) =
-                    crate::builtins::lookup(&name)
-                {
+                } else if let Some(id) = crate::builtins::lookup(&name) {
                     self.builtin_function(id)?;
-
                 } else if self.peek() == &Token::LParen {
                     let slot = self.array_slot(name)?;
 
                     self.array_args()?;
 
                     self.emit_arg(Op::GetArray, slot);
-
                 } else {
                     let slot = self.global(name)?;
 
@@ -1425,6 +1418,10 @@ impl Compiler {
                 self.expression(1)?;
                 self.expect(RParen)?;
             }
+            Point => {
+                self.graphics_xy()?;
+                self.emit(Op::Point);
+            }
             other => {
                 return Err(format!("expected expression, got {other:?}"));
             }
@@ -1458,11 +1455,7 @@ impl Compiler {
             let name = self.typed_name(&name);
 
             if name != info.variable {
-                return Err(format!(
-                    "expected NEXT {}, got NEXT {}",
-                    info.variable,
-                    name
-                ));
+                return Err(format!("expected NEXT {}, got NEXT {}", info.variable, name));
             }
         }
 
@@ -1565,24 +1558,16 @@ impl Compiler {
             Token::Number(n) if n == 1.0 => 1,
 
             _ => {
-                return Err(
-                    "OPTION BASE must be 0 or 1".into()
-                );
+                return Err("OPTION BASE must be 0 or 1".into());
             }
         };
 
         if !self.chunk.arrays.is_empty() {
-            return Err(
-                "OPTION BASE must precede arrays".into()
-            );
+            return Err("OPTION BASE must precede arrays".into());
         }
 
-        if self.option_base_seen
-            && self.chunk.array_base != base
-        {
-            return Err(
-                "Duplicate OPTION BASE".into()
-            );
+        if self.option_base_seen && self.chunk.array_base != base {
+            return Err("Duplicate OPTION BASE".into());
         }
 
         self.chunk.array_base = base;
@@ -1592,10 +1577,7 @@ impl Compiler {
         Ok(())
     }
 
-    fn function_slot(
-        &mut self,
-        name: &str,
-    ) -> Result<usize, String> {
+    fn function_slot(&mut self, name: &str) -> Result<usize, String> {
         let raw = name
             .strip_prefix("FN")
             .filter(|s| !s.is_empty())
@@ -1603,17 +1585,13 @@ impl Compiler {
 
         let name = format!("FN{}", self.typed_name(raw));
 
-        if let Some(index) = self.chunk
-            .function_names
-            .iter()
-            .position(|n| n == &name)
-        {
+        if let Some(index) = self.chunk.function_names.iter().position(|n| n == &name) {
             return Ok(index);
         }
 
         let index = self.chunk.function_names.len();
 
-        if index > 0x00FF_FFFF {
+        if index > 0x00ff_ffff {
             return Err("too many functions".into());
         }
 
@@ -1622,10 +1600,7 @@ impl Compiler {
         Ok(index)
     }
 
-    fn user_function_call(
-        &mut self,
-        name: &str,
-    ) -> Result<(), String> {
+    fn user_function_call(&mut self, name: &str) -> Result<(), String> {
         let slot = self.function_slot(name)?;
 
         let mut argc = 0u32;
@@ -1664,10 +1639,65 @@ impl Compiler {
     fn local_slot(&self, name: &str) -> Option<u32> {
         let name = self.typed_name(name);
 
-        self.fn_params
-            .as_ref()?
-            .get(&name)
-            .copied()
+        self.fn_params.as_ref()?.get(&name).copied()
+    }
+
+    fn screen_statement(&mut self) -> Result<(), String> {
+        let mut mask = 1u32;
+
+        // SCREEN mode
+        self.expression(1)?;
+
+        // color switch, active page, visible page
+        for index in 1..4 {
+            if self.peek() != &Token::Comma {
+                break;
+            }
+
+            self.advance();
+
+            if self.at_statement_end() {
+                break;
+            }
+
+            if self.peek() != &Token::Comma {
+                self.expression(1)?;
+
+                mask |= 1 << index;
+            }
+        }
+
+        self.emit_arg(Op::Screen, mask);
+
+        Ok(())
+    }
+
+    fn graphics_xy(&mut self) -> Result<(), String> {
+        self.expect(Token::LParen)?;
+        self.expression(1)?;
+        self.expect(Token::Comma)?;
+        self.expression(1)?;
+        self.expect(Token::RParen)?;
+
+        Ok(())
+    }
+
+    fn pixel_statement(&mut self, op: Op) -> Result<(), String> {
+        self.graphics_xy()?;
+
+        let mut has_color = 0;
+
+        if self.peek() == &Token::Comma {
+            self.advance();
+
+            self.expression(1)?;
+
+            has_color = 1;
+        }
+
+        self.emit_arg(op, has_color);
+
+        Ok(())
     }
 }
 

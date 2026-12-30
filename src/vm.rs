@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::io::IsTerminal;
 use crossterm::event::KeyEvent;
 use crate::value::{ Value, BasicType };
+use crate::graphics::{ Graphics, PAGE_COUNT };
 
 struct BasicArray {
     lower_bound: usize,
@@ -74,6 +75,7 @@ pub struct Vm {
     last_error_line: u32,
     fn_stack: Vec<FnFrame>,
     fn_defined: Vec<Option<usize>>,
+    graphics: Option<Graphics>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +139,7 @@ impl Vm {
             last_error_line: 0,
             fn_stack: Vec::new(),
             fn_defined: vec![None; chunk.function_names.len()],
+            graphics: None,
         }
     }
 
@@ -206,6 +209,10 @@ impl Vm {
         out: &mut impl Write
     ) -> Result<VmStatus, String> {
         loop {
+            if let Some(graphics) = self.graphics.as_mut() {
+                graphics.tick()?;
+            }
+
             let is_statement_start = self.chunk.statements
                 .binary_search_by_key(&self.ip, |statement| statement.start)
                 .is_ok();
@@ -308,6 +315,17 @@ impl Vm {
                 }
 
                 VmStatus::Halted => {
+                    if self.graphics.is_some() {
+                        self.leave_raw_mode()?;
+                        out.flush().map_err(|e| e.to_string())?;
+
+                        if let Some(graphics) = self.graphics.as_mut() {
+                            graphics.wait_until_closed()?;
+                        }
+
+                        self.graphics = None;
+                    }
+
                     return Ok(VmStatus::Halted);
                 }
             }
@@ -573,13 +591,16 @@ impl Vm {
                 out.flush().map_err(|e| e.to_string())?;
             }
             Cls => {
-                write!(out, "\x1b[2J\x1b[H").map_err(|e| e.to_string())?;
+                if let Some(graphics) = self.graphics.as_mut() {
+                    graphics.cls();
+                } else {
+                    write!(out, "\x1b[2J\x1b[H").map_err(|e| e.to_string())?;
+
+                    out.flush().map_err(|e| e.to_string())?;
+                }
 
                 self.print_col = 0;
-
                 self.screen_row = 1;
-
-                out.flush().map_err(|e| e.to_string())?;
             }
             Color => {
                 const FG: [u8; 16] = [
@@ -589,6 +610,37 @@ impl Vm {
                 const BG: [u8; 8] = [40, 44, 42, 46, 41, 45, 43, 47];
 
                 let mask = self.arg()?;
+
+                if self.graphics.is_some() {
+                    let bg = if (mask & 0b10) != 0 {
+                        Some(self.pop_color(15)? as u8)
+                    } else {
+                        None
+                    };
+
+                    let fg = if (mask & 0b01) != 0 {
+                        Some(self.pop_color(15)? as u8)
+                    } else {
+                        None
+                    };
+
+                    let graphics = self.graphics.as_mut().ok_or("graphics unavailable")?;
+
+                    if mask == 0 {
+                        graphics.foreground = 15;
+                        graphics.background = 0;
+                    }
+
+                    if let Some(color) = fg {
+                        graphics.foreground = color;
+                    }
+
+                    if let Some(color) = bg {
+                        graphics.background = color;
+                    }
+
+                    return Ok(VmStatus::Running);
+                }
 
                 // 스택이므로 배경색부터 pop
                 let bg = if (mask & 0b10) != 0 { Some(self.pop_color(7)?) } else { None };
@@ -910,6 +962,41 @@ impl Vm {
             }
             ReturnFn => {
                 self.return_user_function()?;
+            }
+            Screen => {
+                let mask = self.arg()?;
+
+                self.screen_mode(mask)?;
+            }
+
+            op @ (Pset | Preset) => {
+                let has_color = self.arg()? != 0;
+                let color = if has_color { Some(self.pop_color(15)? as u8) } else { None };
+                let y = self.pop_graphics_int()?;
+                let x = self.pop_graphics_int()?;
+                let graphics = self.graphics
+                    .as_mut()
+                    .ok_or("illegal function call: graphics required")?;
+                let color = color.unwrap_or(
+                    if op == Pset {
+                        graphics.foreground
+                    } else {
+                        graphics.background
+                    }
+                );
+
+                graphics.pset(x, y, color);
+            }
+
+            Point => {
+                let y = self.pop_graphics_int()?;
+                let x = self.pop_graphics_int()?;
+                let graphics = self.graphics
+                    .as_ref()
+                    .ok_or("illegal function call: graphics required")?;
+                let color = graphics.point(x, y);
+
+                self.stack.push(Value::Number(color as f64));
             }
             Stop => {
                 return Ok(VmStatus::Stopped);
@@ -1568,12 +1655,88 @@ impl Vm {
         }
 
         let result = result_type.coerce(self.pop()?)?;
-
         let frame = self.fn_stack.pop().ok_or("missing function frame")?;
 
         self.stack.push(result);
 
         self.jump(frame.return_ip)
+    }
+
+    fn pop_graphics_int(&mut self) -> Result<i32, String> {
+        let n = self.pop_number()?.round();
+
+        if !n.is_finite() || !(-32768.0..=32767.0).contains(&n) {
+            return Err("Overflow".into());
+        }
+
+        Ok(n as i32)
+    }
+
+    fn screen_mode(&mut self, mask: usize) -> Result<(), String> {
+        let mut args = [None; 4];
+
+        // 스택이므로 뒤에서부터 꺼냄
+        for index in (0..4).rev() {
+            if (mask & (1 << index)) != 0 {
+                args[index] = Some(self.pop_graphics_int()?);
+            }
+        }
+
+        let mode = args[0].ok_or("illegal screen mode")?;
+
+        if let Some(color_switch) = args[1] {
+            if !(0..=1).contains(&color_switch) {
+                return Err("illegal screen color switch".into());
+            }
+        }
+
+        match mode {
+            0 => {
+                if args[2].unwrap_or(0) != 0 || args[3].unwrap_or(0) != 0 {
+                    return Err("illegal screen page".into());
+                }
+
+                // 그래픽 창 제거
+                self.graphics = None;
+            }
+
+            7 => {
+                let active = args[2].unwrap_or(
+                    self.graphics.as_ref().map_or(0, |g| g.active_page as i32)
+                );
+
+                let visible = args[3].unwrap_or(
+                    self.graphics.as_ref().map_or(0, |g| g.visible_page as i32)
+                );
+
+                if
+                    !(0..PAGE_COUNT as i32).contains(&active) ||
+                    !(0..PAGE_COUNT as i32).contains(&visible)
+                {
+                    return Err("illegal screen page".into());
+                }
+
+                if self.graphics.is_none() {
+                    self.graphics = Some(Graphics::new()?);
+                }
+
+                let graphics = self.graphics.as_mut().ok_or("graphics unavailable")?;
+
+                graphics.active_page = active as usize;
+                graphics.visible_page = visible as usize;
+
+                graphics.present()?;
+            }
+
+            _ => {
+                return Err(format!("illegal screen mode {mode}"));
+            }
+        }
+
+        self.print_col = 0;
+        self.screen_row = 1;
+
+        Ok(())
     }
 }
 

@@ -5,6 +5,7 @@ pub mod compiler;
 pub mod editor;
 pub mod string_functions;
 pub mod builtins;
+pub mod graphics;
 pub mod vm;
 
 pub fn interpret(source: &str, out: &mut impl std::io::Write) -> Result<(), String> {

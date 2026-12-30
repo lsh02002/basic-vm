@@ -72,7 +72,11 @@ pub enum Token {
     DefStr,
     Option,
     Base,
-    Def
+    Def,
+    Screen,
+    Pset,
+    Preset,
+    Point,
 }
 
 pub fn scan(source: &str) -> Result<Vec<Token>, String> {
@@ -245,6 +249,10 @@ pub fn scan(source: &str) -> Result<Vec<Token>, String> {
                     "OPTION" => Option,
                     "BASE" => Base,
                     "DEF" => Def,
+                    "SCREEN" => Screen,
+                    "PSET" => Pset,
+                    "PRESET" => Preset,
+                    "POINT" => Point,
                     _ => Ident(word),
                 }
             }

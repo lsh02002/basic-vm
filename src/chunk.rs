@@ -79,13 +79,17 @@ pub enum Op {
     CallUser,
     GetLocal,
     ReturnFn,
+    Screen,
+    Pset,
+    Preset,
+    Point,
 }
 
 impl Op {
     pub fn decode(byte: u8) -> Result<Self, String> {
         use Op::*;
 
-        const OPS: [Op; 76] = [
+        const OPS: [Op; 80] = [
             Constant,
             GetGlobal,
             SetGlobal,
@@ -162,6 +166,10 @@ impl Op {
             CallUser,
             GetLocal,
             ReturnFn,
+            Screen,
+            Pset,
+            Preset,
+            Point,
         ];
 
         OPS.into_iter()
@@ -196,7 +204,10 @@ impl Op {
                 Self::RestoreData |
                 Self::DefineFn |
                 Self::CallUser |
-                Self::GetLocal
+                Self::GetLocal |
+                Self::Screen |
+                Self::Pset |
+                Self::Preset
         )
     }
 }

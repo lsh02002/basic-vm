@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use crate::{chunk::{Chunk, Op}, scanner::{scan, Token}};
+use crate::value::Value;
 
 pub fn compile(source: &str) -> Result<Chunk, String> {
     // Classic BASIC runs in numeric line order, not physical file order.
@@ -512,6 +513,83 @@ impl Compiler {
         Ok(())
     }
 
+    fn data_statement(&mut self) -> Result<(), String> {
+        loop {
+            let value = match self.advance() {
+                Token::Number(n) => {
+                    Value::Number(n)
+                }
+
+                Token::StringLit(s) => {
+                    Value::Text(s)
+                }
+
+                Token::Minus => {
+                    match self.advance() {
+                        Token::Number(n) => {
+                            Value::Number(-n)
+                        }
+
+                        _ => return Err(
+                            "expected number after '-'".into()
+                        ),
+                    }
+                }
+
+                Token::Plus => {
+                    match self.advance() {
+                        Token::Number(n) => {
+                            Value::Number(n)
+                        }
+
+                        _ => return Err(
+                            "expected number after '+'".into()
+                        ),
+                    }
+                }
+
+                _ => return Err(
+                    "expected DATA value".into()
+                ),
+            };
+
+            self.chunk.data.push(value);
+
+            if self.peek() != &Token::Comma {
+                break;
+            }
+
+            self.advance();
+        }
+
+        Ok(())
+    }
+
+    fn read_statement(&mut self) -> Result<(), String> {
+        loop {
+            let name = match self.advance() {
+                Token::Ident(name) => name,
+
+                _ => return Err(
+                    "expected variable after READ".into()
+                ),
+            };
+
+            let slot = self.global(name)?;
+
+            self.emit(Op::ReadData);
+            self.emit_arg(Op::SetGlobal, slot);
+
+            if self.peek() != &Token::Comma {
+                break;
+            }
+
+            self.advance();
+        }
+
+        Ok(())
+    }
+
     fn statement(&mut self) -> Result<(), String> {
         use Token::*;
         match self.advance() {
@@ -541,6 +619,8 @@ impl Compiler {
             List => self.list_statement()?,
             Color => self.color_statement()?,
             Swap => self.swap_statement()?,
+            Data => self.data_statement()?,
+            Read => self.read_statement()?,
             Input => {
                 let mut show_question = true;
 

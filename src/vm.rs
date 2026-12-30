@@ -21,6 +21,7 @@ pub struct Vm {
     print_col: usize,
     trace_enabled: bool,
     raw_mode: bool,
+    data_ptr: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +54,8 @@ impl Vm {
                 .collect(),
             print_col: 0,
             trace_enabled: false,
-            raw_mode: false
+            raw_mode: false,
+            data_ptr: 0,
         }
     }
 
@@ -349,6 +351,16 @@ impl Vm {
                 };
 
                 self.stack.push(Value::Number(bool_num(condition)));
+            }
+            ReadData => {
+                let value = self.chunk.data
+                    .get(self.data_ptr)
+                    .ok_or("Out of DATA")?
+                    .clone();
+
+                self.data_ptr += 1;
+
+                self.stack.push(value);
             }
             op @ (Input | InputString |
                 InputRaw | InputStringRaw) => {

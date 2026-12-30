@@ -1,3 +1,5 @@
+use crate::value::Value;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Op {
@@ -15,13 +17,14 @@ pub enum Op {
     Troff,
     InkeyString,
     InputDollar,
+    ReadData,
 }
 
 impl Op {
     pub fn decode(byte: u8) -> Result<Self, String> {
         use Op::*;
 
-        const OPS: [Op; 40] = [
+        const OPS: [Op; 41] = [
             Constant, GetGlobal, SetGlobal,
             Add, Sub, Mul, Div, Neg,
             Eq, Ne, Lt, Le, Gt, Ge,
@@ -35,6 +38,7 @@ impl Op {
             Tron, Troff,
             InkeyString,
             InputDollar,
+            ReadData,
         ];
 
         OPS.into_iter()
@@ -67,6 +71,7 @@ pub struct Chunk {
     // One BASIC source line number per byte, for runtime diagnostics.
     pub lines: Vec<u32>,
     pub source_lines: Vec<(u32, String)>,
+    pub data: Vec<Value>,
 }
 
 impl Chunk {

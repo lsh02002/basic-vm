@@ -1319,319 +1319,6 @@ impl Compiler {
         Ok(())
     }
 
-    fn statement_body(&mut self) -> Result<(), String> {
-        use Token::*;
-        match self.advance() {
-            Eof => {
-                return Ok(());
-            }
-            Let =>
-                match self.advance() {
-                    Ident(name) => self.assignment(name)?,
-                    other => {
-                        return Err(format!("expected variable after LET, got {other:?}"));
-                    }
-                }
-            Ident(name) => self.assignment(name)?,
-            Print => self.print_statement()?,
-            Goto => {
-                let target = self.target()?;
-                self.jump_to_line(target);
-            }
-            If => self.if_statement()?,
-            For => self.for_statement()?,
-            Next => self.next_statement()?,
-            While => self.while_statement()?,
-            Wend => self.wend_statement()?,
-            Locate => self.locate_statement()?,
-            List => self.list_statement()?,
-            Color => self.color_statement()?,
-            Swap => self.swap_statement()?,
-            Data => self.data_statement()?,
-            Read => self.read_statement()?,
-            Dim => self.dim_statement()?,
-            On => self.on_statement()?,
-            Resume => self.resume_statement()?,
-            Restore => self.restore_statement()?,
-            Key => self.key_statement()?,
-            Option => self.option_statement()?,
-            Def => {
-                if self.peek() == &Token::Seg {
-                    self.advance();
-                    self.def_seg_statement()?;
-                } else {
-                    self.def_fn_statement()?;
-                }
-            }
-            Window => self.window_statement()?,
-            View => self.view_statement()?,
-            DefInt => {
-                self.def_type_statement(BasicType::Integer)?;
-            }
-            DefSng => {
-                self.def_type_statement(BasicType::Single)?;
-            }
-            DefDbl => {
-                self.def_type_statement(BasicType::Double)?;
-            }
-            DefStr => {
-                self.def_type_statement(BasicType::Text)?;
-            }
-            Poke => self.poke_statement()?,
-            Input => {
-                let mut show_question = true;
-
-                if self.peek() == &Token::Hash {
-                    return self.file_input_statement(false);
-                }
-
-                // 안내 문자열이 있는 경우
-                if let StringLit(prompt) = self.peek().clone() {
-                    self.advance();
-
-                    show_question = match self.advance() {
-                        Semicolon => true,
-                        Comma => false,
-
-                        _ => {
-                            return Err("expected ',' or ';' after prompt".into());
-                        }
-                    };
-
-                    // 안내문 출력
-                    let index = self.chunk.string_constant(prompt)?;
-
-                    self.emit_arg(Op::StringConstant, index);
-                    self.emit(Op::PrintSemi);
-                }
-
-                // 입력받을 변수
-                let name = match self.advance() {
-                    Ident(name) => name,
-
-                    _ => {
-                        return Err("expected variable after INPUT".into());
-                    }
-                };
-
-                let is_string = self.variable_type(&name) == BasicType::Text;
-                let (store, slot) = self.lvalue(name)?;
-
-                let op = match (is_string, show_question) {
-                    (false, true) => Op::Input,
-                    (true, true) => Op::InputString,
-                    (false, false) => Op::InputRaw,
-                    (true, false) => Op::InputStringRaw,
-                };
-
-                self.emit(op);
-                self.emit_arg(store, slot);
-            }
-            Gosub => {
-                let target = self.target()?;
-
-                self.emit_line_target(Op::Gosub, target);
-            }
-            Return => {
-                self.emit(Op::Return);
-            }
-            Randomize => {
-                self.randomize_statement()?;
-            }
-            Error => {
-                self.expression(1)?;
-
-                self.emit(Op::RaiseError);
-            }
-            Width => {
-                self.expression(1)?;
-
-                self.emit(Op::Width);
-            }
-            Palette => self.palette_statement()?,
-            Draw => {
-                self.expression(1)?;
-                self.emit(Op::Draw);
-            }
-            Screen => self.screen_statement()?,
-            Pset => self.pixel_statement(Op::Pset)?,
-            Preset => self.pixel_statement(Op::Preset)?,
-            Line => {
-                if self.peek() == &Token::Input {
-                    self.advance();
-                    self.file_input_statement(true)?;
-                } else {
-                    self.line_statement()?;
-                }
-            }
-            Open => self.open_statement()?,
-            Close => self.close_statement()?,
-            Write => self.file_print_statement(true)?,
-            Kill => {
-                self.expression(1)?;
-
-                self.emit(Op::KillFile);
-            }
-            Name => {
-                self.expression(1)?;
-
-                self.expect(Token::As)?;
-
-                self.expression(1)?;
-
-                self.emit(Op::RenameFile);
-            }
-            Files => {
-                if self.at_statement_end() {
-                    let index = self.chunk.string_constant("*".to_string())?;
-
-                    self.emit_arg(Op::StringConstant, index);
-                } else {
-                    self.expression(1)?;
-                }
-
-                self.emit(Op::FilesList);
-            }
-            Circle => self.circle_statement()?,
-            Paint => self.paint_statement()?,
-            Pcopy => self.pcopy_statement()?,
-            Get => self.get_sprite_statement()?,
-            Put => self.put_sprite_statement()?,
-            Stop => self.emit(Op::Stop),
-            Cls => self.emit(Op::Cls),
-            Tron => self.emit(Op::Tron),
-            Troff => self.emit(Op::Troff),
-            End => self.emit(Op::Halt),
-            Beep => self.emit(Op::Beep),
-            System => self.emit(Op::System),
-            Play => self.play_statement()?,
-            Sound => self.sound_statement()?,
-            other => {
-                return Err(format!("expected statement, got {other:?}"));
-            }
-        }
-        if !self.at_statement_end() {
-            return Err(format!("expected statement separator, got {:?}", self.peek()));
-        }
-
-        Ok(())
-    }
-
-    fn statement(&mut self) -> Result<(), String> {
-        let start = self.chunk.code.len();
-
-        self.statement_body()?;
-
-        let end = self.chunk.code.len();
-
-        // DATA처럼 바이트코드가 없는 문장은 제외
-        if end > start {
-            self.chunk.statements.push(StatementSpan {
-                start,
-                end,
-            });
-        }
-
-        Ok(())
-    }
-
-    // Pratt / precedence climbing: prefix first, then infix while binding
-    // power permits. Every expression leaves exactly one value on the stack.
-    fn expression(&mut self, min_prec: u8) -> Result<(), String> {
-        use Token::*;
-        match self.advance() {
-            Number(n) => {
-                let index = self.chunk.constant(n)?;
-                self.emit_arg(Op::Constant, index);
-            }
-            Ident(name) => {
-                if name.starts_with("FN") {
-                    self.user_function_call(&name)?;
-                } else if let Some(slot) = self.local_slot(&name) {
-                    if self.peek() == &Token::LParen {
-                        return Err("function parameter cannot be indexed".into());
-                    }
-
-                    self.emit_arg(Op::GetLocal, slot);
-                } else if let Some(id) = crate::string_functions::lookup(&name) {
-                    self.string_function(id)?;
-                } else if let Some(id) = crate::builtins::lookup(&name) {
-                    self.builtin_function(id)?;
-                } else if self.peek() == &Token::LParen {
-                    let slot = self.array_slot(name)?;
-
-                    self.array_args()?;
-
-                    self.emit_arg(Op::GetArray, slot);
-                } else {
-                    let slot = self.global(name)?;
-
-                    self.emit_arg(Op::GetGlobal, slot);
-                }
-            }
-            StringLit(value) => {
-                let index = self.chunk.string_constant(value)?;
-                self.emit_arg(Op::StringConstant, index);
-            }
-            InkeyString => {
-                self.emit(Op::InkeyString);
-            }
-            InputDollar => {
-                self.expect(LParen)?;
-                self.expression(1)?;
-                self.expect(RParen)?;
-                self.emit(Op::InputDollar);
-            }
-            Minus => {
-                self.expression(12)?;
-                self.emit(Op::Neg);
-            }
-            Plus => {
-                self.expression(12)?;
-            }
-            Not => {
-                self.expression(6)?;
-                self.emit(Op::Not);
-            }
-            LParen => {
-                self.expression(1)?;
-                self.expect(RParen)?;
-            }
-            Point => {
-                self.expect(Token::LParen)?;
-                self.expression(1)?;
-
-                if self.peek() == &Token::Comma {
-                    self.advance();
-                    self.expression(1)?;
-                    self.expect(Token::RParen)?;
-                    self.emit_arg(Op::MapCoord, 0);
-                    self.emit(Op::Point);
-                } else {
-                    self.expect(Token::RParen)?;
-                    self.emit(Op::PointCoord);
-                }
-            }
-            Screen => {
-                self.raw_xy()?;
-                self.emit(Op::ScreenChar);
-            }
-            other => {
-                return Err(format!("expected expression, got {other:?}"));
-            }
-        }
-        while let Some((prec, op)) = infix(self.peek()) {
-            if prec < min_prec {
-                break;
-            }
-            self.advance();
-            // +1 makes operators at the same precedence left-associative.
-            self.expression(prec + 1)?;
-            self.emit(op);
-        }
-        Ok(())
-    }
-
     fn at_statement_end(&self) -> bool {
         matches!(self.peek(), Token::Eof | Token::Colon | Token::Else)
     }
@@ -2419,6 +2106,319 @@ impl Compiler {
         // 스택에 유지했던 파일 번호 제거
         self.emit_arg(Op::FileFinish, 0);
 
+        Ok(())
+    }
+
+    fn statement_body(&mut self) -> Result<(), String> {
+        use Token::*;
+        match self.advance() {
+            Eof => {
+                return Ok(());
+            }
+            Let =>
+                match self.advance() {
+                    Ident(name) => self.assignment(name)?,
+                    other => {
+                        return Err(format!("expected variable after LET, got {other:?}"));
+                    }
+                }
+            Ident(name) => self.assignment(name)?,
+            Print => self.print_statement()?,
+            Goto => {
+                let target = self.target()?;
+                self.jump_to_line(target);
+            }
+            If => self.if_statement()?,
+            For => self.for_statement()?,
+            Next => self.next_statement()?,
+            While => self.while_statement()?,
+            Wend => self.wend_statement()?,
+            Locate => self.locate_statement()?,
+            List => self.list_statement()?,
+            Color => self.color_statement()?,
+            Swap => self.swap_statement()?,
+            Data => self.data_statement()?,
+            Read => self.read_statement()?,
+            Dim => self.dim_statement()?,
+            On => self.on_statement()?,
+            Resume => self.resume_statement()?,
+            Restore => self.restore_statement()?,
+            Key => self.key_statement()?,
+            Option => self.option_statement()?,
+            Def => {
+                if self.peek() == &Token::Seg {
+                    self.advance();
+                    self.def_seg_statement()?;
+                } else {
+                    self.def_fn_statement()?;
+                }
+            }
+            Window => self.window_statement()?,
+            View => self.view_statement()?,
+            DefInt => {
+                self.def_type_statement(BasicType::Integer)?;
+            }
+            DefSng => {
+                self.def_type_statement(BasicType::Single)?;
+            }
+            DefDbl => {
+                self.def_type_statement(BasicType::Double)?;
+            }
+            DefStr => {
+                self.def_type_statement(BasicType::Text)?;
+            }
+            Poke => self.poke_statement()?,
+            Input => {
+                let mut show_question = true;
+
+                if self.peek() == &Token::Hash {
+                    return self.file_input_statement(false);
+                }
+
+                // 안내 문자열이 있는 경우
+                if let StringLit(prompt) = self.peek().clone() {
+                    self.advance();
+
+                    show_question = match self.advance() {
+                        Semicolon => true,
+                        Comma => false,
+
+                        _ => {
+                            return Err("expected ',' or ';' after prompt".into());
+                        }
+                    };
+
+                    // 안내문 출력
+                    let index = self.chunk.string_constant(prompt)?;
+
+                    self.emit_arg(Op::StringConstant, index);
+                    self.emit(Op::PrintSemi);
+                }
+
+                // 입력받을 변수
+                let name = match self.advance() {
+                    Ident(name) => name,
+
+                    _ => {
+                        return Err("expected variable after INPUT".into());
+                    }
+                };
+
+                let is_string = self.variable_type(&name) == BasicType::Text;
+                let (store, slot) = self.lvalue(name)?;
+
+                let op = match (is_string, show_question) {
+                    (false, true) => Op::Input,
+                    (true, true) => Op::InputString,
+                    (false, false) => Op::InputRaw,
+                    (true, false) => Op::InputStringRaw,
+                };
+
+                self.emit(op);
+                self.emit_arg(store, slot);
+            }
+            Gosub => {
+                let target = self.target()?;
+
+                self.emit_line_target(Op::Gosub, target);
+            }
+            Return => {
+                self.emit(Op::Return);
+            }
+            Randomize => {
+                self.randomize_statement()?;
+            }
+            Error => {
+                self.expression(1)?;
+
+                self.emit(Op::RaiseError);
+            }
+            Width => {
+                self.expression(1)?;
+
+                self.emit(Op::Width);
+            }
+            Palette => self.palette_statement()?,
+            Draw => {
+                self.expression(1)?;
+                self.emit(Op::Draw);
+            }
+            Screen => self.screen_statement()?,
+            Pset => self.pixel_statement(Op::Pset)?,
+            Preset => self.pixel_statement(Op::Preset)?,
+            Line => {
+                if self.peek() == &Token::Input {
+                    self.advance();
+                    self.file_input_statement(true)?;
+                } else {
+                    self.line_statement()?;
+                }
+            }
+            Open => self.open_statement()?,
+            Close => self.close_statement()?,
+            Write => self.file_print_statement(true)?,
+            Kill => {
+                self.expression(1)?;
+
+                self.emit(Op::KillFile);
+            }
+            Name => {
+                self.expression(1)?;
+
+                self.expect(Token::As)?;
+
+                self.expression(1)?;
+
+                self.emit(Op::RenameFile);
+            }
+            Files => {
+                if self.at_statement_end() {
+                    let index = self.chunk.string_constant("*".to_string())?;
+
+                    self.emit_arg(Op::StringConstant, index);
+                } else {
+                    self.expression(1)?;
+                }
+
+                self.emit(Op::FilesList);
+            }
+            Circle => self.circle_statement()?,
+            Paint => self.paint_statement()?,
+            Pcopy => self.pcopy_statement()?,
+            Get => self.get_sprite_statement()?,
+            Put => self.put_sprite_statement()?,
+            Stop => self.emit(Op::Stop),
+            Cls => self.emit(Op::Cls),
+            Tron => self.emit(Op::Tron),
+            Troff => self.emit(Op::Troff),
+            End => self.emit(Op::Halt),
+            Beep => self.emit(Op::Beep),
+            System => self.emit(Op::System),
+            Play => self.play_statement()?,
+            Sound => self.sound_statement()?,
+            other => {
+                return Err(format!("expected statement, got {other:?}"));
+            }
+        }
+        if !self.at_statement_end() {
+            return Err(format!("expected statement separator, got {:?}", self.peek()));
+        }
+
+        Ok(())
+    }
+
+    fn statement(&mut self) -> Result<(), String> {
+        let start = self.chunk.code.len();
+
+        self.statement_body()?;
+
+        let end = self.chunk.code.len();
+
+        // DATA처럼 바이트코드가 없는 문장은 제외
+        if end > start {
+            self.chunk.statements.push(StatementSpan {
+                start,
+                end,
+            });
+        }
+
+        Ok(())
+    }
+
+    // Pratt / precedence climbing: prefix first, then infix while binding
+    // power permits. Every expression leaves exactly one value on the stack.
+    fn expression(&mut self, min_prec: u8) -> Result<(), String> {
+        use Token::*;
+        match self.advance() {
+            Number(n) => {
+                let index = self.chunk.constant(n)?;
+                self.emit_arg(Op::Constant, index);
+            }
+            Ident(name) => {
+                if name.starts_with("FN") {
+                    self.user_function_call(&name)?;
+                } else if let Some(slot) = self.local_slot(&name) {
+                    if self.peek() == &Token::LParen {
+                        return Err("function parameter cannot be indexed".into());
+                    }
+
+                    self.emit_arg(Op::GetLocal, slot);
+                } else if let Some(id) = crate::string_functions::lookup(&name) {
+                    self.string_function(id)?;
+                } else if let Some(id) = crate::builtins::lookup(&name) {
+                    self.builtin_function(id)?;
+                } else if self.peek() == &Token::LParen {
+                    let slot = self.array_slot(name)?;
+
+                    self.array_args()?;
+
+                    self.emit_arg(Op::GetArray, slot);
+                } else {
+                    let slot = self.global(name)?;
+
+                    self.emit_arg(Op::GetGlobal, slot);
+                }
+            }
+            StringLit(value) => {
+                let index = self.chunk.string_constant(value)?;
+                self.emit_arg(Op::StringConstant, index);
+            }
+            InkeyString => {
+                self.emit(Op::InkeyString);
+            }
+            InputDollar => {
+                self.expect(LParen)?;
+                self.expression(1)?;
+                self.expect(RParen)?;
+                self.emit(Op::InputDollar);
+            }
+            Minus => {
+                self.expression(12)?;
+                self.emit(Op::Neg);
+            }
+            Plus => {
+                self.expression(12)?;
+            }
+            Not => {
+                self.expression(6)?;
+                self.emit(Op::Not);
+            }
+            LParen => {
+                self.expression(1)?;
+                self.expect(RParen)?;
+            }
+            Point => {
+                self.expect(Token::LParen)?;
+                self.expression(1)?;
+
+                if self.peek() == &Token::Comma {
+                    self.advance();
+                    self.expression(1)?;
+                    self.expect(Token::RParen)?;
+                    self.emit_arg(Op::MapCoord, 0);
+                    self.emit(Op::Point);
+                } else {
+                    self.expect(Token::RParen)?;
+                    self.emit(Op::PointCoord);
+                }
+            }
+            Screen => {
+                self.raw_xy()?;
+                self.emit(Op::ScreenChar);
+            }
+            other => {
+                return Err(format!("expected expression, got {other:?}"));
+            }
+        }
+        while let Some((prec, op)) = infix(self.peek()) {
+            if prec < min_prec {
+                break;
+            }
+            self.advance();
+            // +1 makes operators at the same precedence left-associative.
+            self.expression(prec + 1)?;
+            self.emit(op);
+        }
         Ok(())
     }
 }

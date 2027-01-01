@@ -1231,23 +1231,23 @@ impl Graphics {
         sprite_bpp(self.mode as u8)
     }
 
-    fn read_sprite_pixel(
-        words: &[i16],
-        row_bytes: usize,
-        bpp: usize,
-        x: usize,
-        y: usize
-    ) -> Result<u8, String> {
-        let bit = x * bpp;
-        // 헤더 4바이트 포함
-        let byte_offset = 4 + y * row_bytes + bit / 8;
-        let word_index = byte_offset / 2;
-        let word = words.get(word_index).ok_or("sprite array too small")?;
-        let bytes = word.to_le_bytes();
-        let byte = bytes[byte_offset % 2];
-        let shift = 8 - bpp - (bit % 8);
-        let mask = ((1u16 << bpp) - 1) as u8;
+    // fn read_sprite_pixel(
+    //     words: &[i16],
+    //     row_bytes: usize,
+    //     bpp: usize,
+    //     x: usize,
+    //     y: usize
+    // ) -> Result<u8, String> {
+    //     let bit = x * bpp;
+    //     // 헤더 4바이트 포함
+    //     let byte_offset = 4 + y * row_bytes + bit / 8;
+    //     let word_index = byte_offset / 2;
+    //     let word = words.get(word_index).ok_or("sprite array too small")?;
+    //     let bytes = word.to_le_bytes();
+    //     let byte = bytes[byte_offset % 2];
+    //     let shift = 8 - bpp - (bit % 8);
+    //     let mask = ((1u16 << bpp) - 1) as u8;
 
-        Ok((byte >> shift) & mask)
-    }
+    //     Ok((byte >> shift) & mask)
+    // }
 }

@@ -1,5 +1,5 @@
 use std::io::{ self, Read };
-use basic_vm::{ compiler::compile, vm::Vm };
+use basic_winvm::{ compiler::compile, vm::Vm };
 
 fn main() {
     if let Err(error) = run() {
@@ -30,7 +30,7 @@ fn run() -> Result<(), String> {
         }
     }
     let Some(path) = path else {
-        return basic_vm::editor::repl(dump);
+        return basic_winvm::editor::repl(dump);
     };
     let source = if path == "-" {
         let mut source = String::new();
